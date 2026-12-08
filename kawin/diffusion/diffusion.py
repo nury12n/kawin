@@ -15,11 +15,6 @@ from kawin.diffusion.mesh.mesh_base import MeshBase, DiffusionPair
 # a function only of conditions. Ideally, I want the diffusion models to
 # be independent of Thermodynamics.
 
-# class DiffusionState(ModelState):
-#     def __init__(self):
-#         super().__init__()
-#         self.u = None
-
 @dataclass
 class DiffusionState(ModelState):
     u_frac: np.ndarray
@@ -43,7 +38,7 @@ class DiffusionModel(DifferentialEquationProcess):
     def compute_max_dt(self, state: DiffusionState, curr_time: float, dxdt: np.ndarray) -> float:
         pass
 
-    def setup_initial_state_data(self, state: DiffusionState):
+    def setup_initial_state_data(self, state: DiffusionState) -> DiffusionState:
         state.u_frac = self.mesh.build_response_profile()
         usum = np.sum(state.u_frac, axis=1)
         if np.any(usum < 0) or np.any(usum > 1):

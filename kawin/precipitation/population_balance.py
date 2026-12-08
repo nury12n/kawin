@@ -1,0 +1,1094 @@
+from __future__ import annotations
+from collections import namedtuple
+from typing import Self
+import copy
+from pathlib import Path
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, fields
+
+import numpy as np
+import matplotlib.pyplot as plt
+
+from kawin.plot_utils import _get_axis, _adjust_kwargs
+
+@dataclass
+class PSDState:
+    psd: np.array
+    sizes: np.array
+
+    @staticmethod
+    def moment(state: Self, order = 1, weights=None):
+        if weights is None:
+            return np.sum(state.psd*state.sizes**order)
+        else:
+            return np.sum(weights*state.psd*state.sizes**order)
+
+    @staticmethod
+    def cumulative_moment(state: Self, order = 1, weights=None):
+        if weights is None:
+            return np.cumsum(state.psd*state.sizes**order)
+        else:
+            return np.cumsum(weights*state.psd*state.sizes**order)
+
+    @staticmethod
+    def cdf(state: Self, order = 1, weights=None):
+        return PSDState.cumulative_moment(state, order, weights) / PSDState.moment(state, order, weights)
+
+    @staticmethod
+    def zero_moment(state: Self, weights=None):
+        return PSDState.moment(state, 0, weights)
+
+    @staticmethod
+    def first_moment(state: Self, weights=None):
+        return PSDState.moment(state, 1, weights)
+
+    @staticmethod
+    def second_moment(state: Self, weights=None):
+        return PSDState.moment(state, 2, weights)
+
+    @staticmethod
+    def third_moment(state: Self, weights=None):
+        return PSDState.moment(state, 3, weights)
+
+# Loosely follows a DifferentialEquationProcess,
+# but we compute dxdt from an external process rather than the state by itself
+# one of the goals here is that the KWN model should be agnostic to a Eulerian or Lagrangian implementation
+# so ideally, in a multiphase system, we should allow for one phase to be handled by a Eulerian PBM
+# and another be handled by a Lagrangian PBM (not that there would be any reason to do so)
+class PBMModel(ABC):
+    state_definition = None
+
+    def initialize_state(self, state: PSDState = None):
+        if state is None:
+            state = self.state_definition(**{f.name: None for f in fields(self.state_definition)})
+            self.setup_initial_state_data(state)
+        return state
+
+    @abstractmethod
+    def setup_initial_state_data(self, state: PSDState) -> PSDState:
+        ...
+
+    @abstractmethod
+    def get_r(self, state: PSDState):
+        ...
+
+    @abstractmethod
+    def compute_dxdt(self, state: PSDState, drdt: any, nuc_rate: float, nuc_radius: float) -> any:
+        ...
+
+    @abstractmethod
+    def compute_max_dt(self, state: PSDState, drdt: any, nuc_rate: float, nuc_radius: float) -> any:
+        ...
+
+    @abstractmethod
+    def apply_dxdt(self, state: PSDState, dxdt: any, dt: float):
+        ...
+
+    @abstractmethod
+    def finalize(self, state: PSDState):
+        ...
+
+@dataclass
+class EulerianPSDState (PSDState):
+    edges: np.array
+
+    @classmethod
+    def from_distribution(cls, data, *args, **kwargs):
+        psd, edges = np.histogram(data, *args, **kwargs)
+        sizes = 0.5*(edges[:-1] + edges[1:])
+        return cls(psd=np.astype(psd, np.float64), sizes=sizes, edges=edges)
+
+    @property
+    def distribution_density(self):
+        return self.psd / (self.edges[1:] - self.edges[:-1])
+
+class EulerianPBM (PBMModel):
+    state_definition = EulerianPSDState
+
+    GrowthRate = namedtuple(
+        'GrowthRate',
+        ['dxdt', 'drdt', 'nuc_rate', 'nuc_radius', 'flux']
+        )
+
+    def __init__(self, min_size=1e-10, max_size=1e-9, bins=150, min_bins=100, max_bins=200, min_value=1, max_dissolution=1e-3):
+        self.min_size_orig = min_size
+        self.max_size_orig = max_size
+        self.bins = bins
+        self.min_bins = min_bins
+        self.max_bins = max_bins
+        self.min_value = min_value
+        self.max_dissolution = max_dissolution
+        self.max_bin_ratio = 0.4
+        self.adaptive = True
+
+    def state_from_distribution(self, data, *args, **kwargs):
+        if len(args) == 0 and len(kwargs) == 0:
+            return self.state_definition.from_distribution(data, np.linspace(self.min_size_orig, self.max_size_orig, self.bins+1))
+        else:
+            return self.state_definition.from_distribution(data, *args, **kwargs)
+
+    def setup_initial_state_data(self, state: EulerianPSDState) -> EulerianPSDState:
+        state.psd = np.zeros(self.bins)
+        state.edges = np.linspace(self.min_size_orig, self.max_size_orig, self.bins+1)
+        state.sizes = 0.5*(state.edges[1:] + state.edges[:-1])
+        return state
+
+    def get_r(self, state: EulerianPSDState):
+        return state.edges
+
+    def compute_dxdt(self, state: EulerianPSDState, drdt: np.array, nuc_rate: float, nuc_radius: float) -> Self.GrowthRate:
+        s = np.sign(drdt)
+        s[s == -1] = 0
+        dr = state.edges[1:] - state.edges[:-1]
+        flux = np.zeros(len(state.psd)+1)
+
+        # apply negative growth rate to f_i-1/2
+        flux[:-1] += drdt[:-1]*state.psd*(1-s[:-1])/dr
+
+        # apply positive growth rate to f_i+1/2
+        flux[1:] += drdt[1:]*state.psd*s[1:]/dr
+
+        dxdt = flux[:-1] - flux[1:]
+        idx = np.argmax(state.edges > nuc_radius) - 1
+        dxdt[idx] += nuc_rate
+
+        return EulerianPBM.GrowthRate(
+            dxdt=dxdt,
+            drdt=drdt,
+            flux=flux,
+            nuc_rate=nuc_rate,
+            nuc_radius=nuc_radius
+        )
+
+    def compute_max_dt(self, state: EulerianPSDState, growth_rate: Self.GrowthRate) -> float:
+        # bin index such that below, we allow to dissolve. These bins will not be accounted for during the time step
+        # reason for this is in the coarsening law, the growth rate grows largely negative below the critical radius
+        # so we don't want large growth rates to limit the time step if it only affects a small fraction of the particles
+        c = PSDState.cumulative_moment(state, 3)
+        frac = self.max_dissolution * c[-1]
+        idx = np.amax([np.argmax(c > frac) - 1, 0])
+
+        filter = growth_rate.drdt[idx:-1][state.psd[idx:] > 0]
+        dt = np.inf
+        if growth_rate.nuc_rate != 0:
+            dt = 1
+        if len(filter) == 0:
+            return dt
+        else:
+            max_drdt = np.amax(np.abs(filter))
+            dt = np.amin([dt, self.max_bin_ratio*(state.edges[1]-state.edges[0])/max_drdt if max_drdt != 0 else np.inf])
+        return dt
+
+    def apply_dxdt(self, state: EulerianPSDState, growth_rate: Self.GrowthRate, dt: float):
+        flux = growth_rate.flux
+        idx_below = flux[:-1]*dt < -state.psd
+        flux[:-1][idx_below] = -state.psd[idx_below]/dt
+        idx_above = flux[1:]*dt > state.psd
+        flux[1:][idx_above] = state.psd[idx_above]/dt
+
+        dxdt = flux[:-1] - flux[1:]
+        idx = np.argmax(state.edges > growth_rate.nuc_radius) - 1
+        dxdt[idx] += growth_rate.nuc_rate
+
+        state.psd += dxdt*dt
+        state.psd[state.psd < self.min_value] = 0
+
+    def finalize(self, state: EulerianPSDState):
+        self.adjust_size_classes(state)
+
+    def change_bins(self, state: EulerianPSDState, cmin: float, cmax: float, bins: int):
+        vol_old = PSDState.moment(state, 3)
+        rho = state.psd / (state.edges[1:] - state.edges[:-1])
+        r_old = state.sizes
+        state.edges = np.linspace(cmin, cmax, bins)
+        state.sizes = 0.5*(state.edges[1:] + state.edges[:-1])
+        state.psd = np.interp(state.sizes, r_old, rho)*(state.edges[1:] - state.edges[:-1])
+        vol_new = PSDState.moment(state, 3)
+        if vol_new != 0:
+            state.psd *= vol_old / vol_new
+        else:
+            state.psd[:] = 0
+
+    def add_size_classes(self, state: EulerianPSDState, bins: int):
+        idx = len(state.psd)
+        state.psd = np.append(state.psd, np.zeros(bins))
+        state.edges = np.append(state.edges, np.zeros(bins))
+        state.sizes = np.append(state.sizes, np.zeros(bins))
+        max_edge = state.edges[idx] + (bins)*(state.edges[1] - state.edges[0])
+        state.edges[idx:] = np.linspace(state.edges[idx], max_edge, bins+1)
+        state.sizes[idx:] = 0.5*(state.edges[idx:-1]+state.edges[idx+1:])
+
+    def adjust_size_classes(self, state: EulerianPSDState):
+        if state.psd[-1] > self.min_value:
+            self.add_size_classes(state, int(self.bins/4))
+            return True
+
+        if self.adaptive:
+            if len(state.psd) > self.max_bins:
+                self.change_bins(state, state.edges[0], state.edges[-1], self.min_bins)
+                return True
+
+            if state.edges[-1] > 10*state.edges[0]:
+                if any(state.psd > self.min_value) and np.amax(state.sizes[state.psd > self.min_value]) < state.sizes[int(self.min_bins/2)]:
+                    self.change_bins(state, state.edges[0], state.edges[-1], self.max_bins)
+                return True
+
+        return False
+
+@dataclass
+class LagrangianPSDState (PSDState):
+    @classmethod
+    def from_distribution(cls, data, *args, **kwargs):
+        psd, edges = np.histogram(data, *args, **kwargs)
+        sizes = 0.5*(edges[:-1] + edges[1:])
+        return cls(psd=np.astype(psd, np.float64), sizes=sizes)
+
+    @property
+    def distribution_density(self):
+        r_half = np.zeros(len(self.psd)+1)
+        r_half[1:-1] = 0.5*(self.sizes[1:] + self.sizes[:-1])
+        r_half[0] = self.sizes[0] - (r_half[1] - self.sizes[0])
+        r_half[-1] = self.sizes[-1] + (self.sizes[-1]-r_half[-2])
+        return self.psd / (r_half[1:] - r_half[:-1])
+
+class LagrangianPBM (PBMModel):
+    state_definition = LagrangianPSDState
+
+    GrowthRate = namedtuple(
+        'GrowthRate',
+        ['drdt', 'nuc_rate', 'nuc_radius']
+        )
+
+    def __init__(self, max_dissolution=1e-3):
+        self.max_dissolution = max_dissolution
+
+    def state_from_distribution(self, data, *args, **kwargs):
+        return self.state_definition.from_distribution(data, *args, **kwargs)
+
+    def setup_initial_state_data(self, state: LagrangianPSDState) -> LagrangianPSDState:
+        state.psd = np.zeros(0)
+        state.sizes = np.zeros(0)
+        return state
+
+    def get_r(self, state: LagrangianPSDState):
+        return state.sizes
+
+    def compute_dxdt(self, state: LagrangianPSDState, drdt: np.array, nuc_rate: float, nuc_radius: float) -> Self.GrowthRate:
+        return LagrangianPBM.GrowthRate(
+            drdt=drdt,
+            nuc_rate=nuc_rate,
+            nuc_radius=nuc_radius,
+        )
+
+    def compute_max_dt(self, state: LagrangianPSDState, growth_rate: Self.GrowthRate) -> float:
+        dt = np.inf
+        if growth_rate.nuc_rate != 0:
+            dt = 1
+        if len(state.psd) == 0:
+            return dt
+
+        # bin index such that below, we allow to dissolve. These bins will not be accounted for during the time step
+        # reason for this is in the coarsening law, the growth rate grows largely negative below the critical radius
+        # so we don't want large growth rates to limit the time step if it only affects a small fraction of the particles
+        c = PSDState.cumulative_moment(state, 3)
+        frac = self.max_dissolution * c[-1]
+        idx = np.amax([np.argmax(c > frac) - 1, 0])
+
+        dr = state.sizes[1:] - state.sizes[:-1]
+        if idx == 0 and growth_rate.drdt[0] < 0:
+            dt = np.amin([dt, -growth_rate.drdt[0]/state.sizes[0]])
+        indices = growth_rate.drdt[idx:][1:] < 0
+        if any(indices):
+            dt = np.amin([dt, np.amin(-growth_rate.drdt[idx:][1:][indices]/dr[idx:][indices])])
+        indices = growth_rate.drdt[:-1] > 0
+        if any(indices):
+            dt = np.amin([dt, np.amin([growth_rate.drdt[:-1][indices]/dr[indices]])])
+        return dt
+
+    def apply_dxdt(self, state: LagrangianPSDState, growth_rate: Self.GrowthRate, dt: float):
+        state.sizes += growth_rate.drdt*dt
+        if growth_rate.nuc_rate != 0:
+            state.psd = np.append(state.psd, [growth_rate.nuc_rate*dt])
+            state.sizes = np.append(state.sizes, [growth_rate.nuc_radius])
+        indices = np.argsort(state.sizes)
+        state.psd = state.psd[indices]
+        state.sizes = state.sizes[indices]
+        indices = state.sizes > 0
+        state.psd = state.psd[indices]
+        state.sizes = state.sizes[indices]
+
+    def finalize(self, state: LagrangianPSDState):
+        pass
+
+# class PopulationBalanceModel:
+#     '''
+#     Class for handling particle size distributions (PSD)
+#         This include time evolution, moments and graphing
+
+#     NOTE: more formally, the PSD is defined such that the number of particles of size R in a volume
+#         is the integral of the PSD from R-1/2 to R+1/2
+#         For the discrete PSD, n_i = PSD_i * (R+1/2 - R-1/2)
+#         Here, we just store the PSD as the number of particles (n_i), but the formulation for
+#         growth rates and moments are the same since the factor (R+1/2 - R-1/2) cancels out
+
+#     Parameters
+#     ----------
+#     cMin : float (optional)
+#         Lower bound of PSD (defaults at 1e-10)
+#     cMax : float (optional)
+#         Upper bound of PSD (defaults at 1e-9)
+#     bins : int (optional)
+#         Initial number of bins (defaults at 150)
+#     minBins : int (optional)
+#         Minimum number of bins over an order of magnitude (defaults at 100)
+#     maxBins : int (optional)
+#         Maximum number of bins over an order of magnitude (defaults at 200)
+
+#     Attributes
+#     ----------
+#     originalMin : float
+#         Minimum bin size initially set
+#     min : float
+#         Current minimum bin size (this will almost always be equal to originalMin)
+#     originalMax : float
+#         Maximum bin size initially set
+#     max : float
+#         Current maximum bin size
+#     bins : int
+#         Default number of bins
+#     minBins : int
+#         Minimum number of allowed bins
+#     maxBins : int
+#         Maximum number of allowed bins
+#     PSD : array
+#         Particle size distribution
+#     PSDsize : array
+#         Average radius of each PSD size class
+#     PSDbounds : array
+#         Radius at the bounds of each size class - length of array is len(PSD)+1
+#     '''
+#     def __init__(self, cMin = 1e-10, cMax = 1e-9, bins = 150, minBins = 100, maxBins = 200, record=False):
+#         self.originalMin = cMin
+#         self.originalMax = np.amax([10*self.originalMin, cMax])
+#         self.min = self.originalMin
+#         self.max = self.originalMax
+
+#         self.originalBins = bins
+#         self.setBinConstraints(bins, minBins, maxBins)
+
+#         self.reset()
+
+#         self._adaptiveBinSize = True
+
+#         self._record = record
+#         self.resetRecordedData()
+
+#     def reset(self, resetBounds = True):
+#         '''
+#         Resets the PSD to 0 and resets bin size and number of bins to original values
+#         This will remove any size classes that were added since initialization
+#         '''
+#         if resetBounds:
+#             self.min = self.originalMin
+#             self.max = self.originalMax
+#             self.bins = self.originalBins
+#         self.PSDbounds = np.linspace(self.min, self.max, self.bins+1)
+#         self.PSDsize = 0.5 * (self.PSDbounds[:-1] + self.PSDbounds[1:])
+
+#         self.PSD = np.zeros(self.bins)
+
+#         #Hidden variable for use in KWNEuler when adaptive time stepping is enabled
+#         #This allows for PSD to revert to its previous value if a time constraint is not met
+#         self._prevPSD = np.zeros(self.bins)
+#         self._prevPSDbounds = np.zeros(self.bins+1)
+
+#         #Temporary storage for net flux
+#         #This is used to correct the fluxes once the time step is known
+#         self._netFlux = None
+
+#     def enableRecording(self):
+#         '''
+#         Enables recording of particle size distribution per iteration
+
+#         The initial data in the recorded bin is t = 0, N_i = 0
+
+#         The size of the recorded particle size distribution will be (n x max bins)
+#             Where n in the number of iterations
+#             max bins is the maximum number of bins, if the current number is smaller, the rest of the array will be 0
+#         '''
+#         self._record = True
+#         self.resetRecordedData()
+
+#     def resetRecordedData(self):
+#         '''
+#         If recording, then reset the recorded bins to the original size (starting with t = 0, N_i = 0)
+#         If not recording, then clear the recorded data
+#         '''
+#         if self._record:
+#             self._recordedBins = np.zeros((1, self.maxBins + 1))
+#             self._recordedBins[0,:len(self.PSDbounds)] = self.PSDbounds
+#             self._recordedPSD = np.zeros((1, self.maxBins))
+#             self._recordedTime = np.zeros(1)
+#         else:
+#             self._recordedBins = None
+#             self._recordedPSD = None
+#             self._recordedTime = None
+
+#     def disableRecording(self):
+#         '''
+#         Disables recording
+
+#         We won't clear the recorded bins here in case the user still wants to grab recorded data
+#         '''
+#         self._record = False
+
+#     def setRecording(self, record = True):
+#         '''
+#         Wrapper around enable and disable recording
+#         '''
+#         if record:
+#             self.enableRecording()
+#         else:
+#             self.disableRecording()
+
+#     def removeRecordedData(self):
+#         '''
+#         Removes recorded data
+#         '''
+#         self._recordedBins = None
+#         self._recordedPSD = None
+#         self._recordedTime = None
+
+#     def record(self, time):
+#         '''
+#         Adds current PSD data to recorded arrays
+
+#         TODO: Make sure this works when adaptive bins is False
+#         '''
+#         if self._record:
+#             maxBins = self.maxBins if self._adaptiveBinSize else self.bins
+#             # If _recordedBins and _recordedPSD already have some padding, then no need to pad on the second axis
+#             self._recordedBins = np.pad(self._recordedBins, ((0, 1), (0, np.amax([0, maxBins+1 - self._recordedBins.shape[1]]))))
+#             self._recordedPSD = np.pad(self._recordedPSD, ((0, 1), (0, np.amax([0, maxBins - self._recordedPSD.shape[1]]))))
+#             self._recordedTime = np.pad(self._recordedTime, (0,1))
+#             self._recordedBins[-1][:self.PSDbounds.shape[0]] = self.PSDbounds
+#             self._recordedPSD[-1][:self.PSD.shape[0]] = self.PSD
+#             self._recordedTime[-1] = time
+
+#     def saveRecordedPSD(self, filename: str | Path):
+#         '''
+#         Saves recorded data into npz format
+
+#         Note: If recording is disabled, then this function will do nothing since
+#               there is nothing to save anyways
+
+#         Parameters
+#         ----------
+#         filename : str
+#             File name to save to
+#         '''
+#         filename = str(filename)
+#         if self._record:
+#             np.savez_compressed(filename, time = self._recordedTime, bins = self._recordedBins, PSD = self._recordedPSD)
+
+#     def loadRecordedPSD(self, filename: str | Path):
+#         '''
+#         Loads recorded PSD
+#         '''
+#         data = np.load(str(filename))
+#         self._record = True
+#         self._recordedTime = data['time']
+#         self._recordedBins = data['bins']
+#         self._recordedPSD = data['PSD']
+
+#     def _grabPSDfromIndex(self, index):
+#         '''
+#         Returns PSD bounds, PSD bins and PSD from recorded data based off index
+
+#         Since the number of bins is likely less than the max, we want to grab only the non-zero indices
+#         TODO: two concerns
+#             1) this may remove the last 1 bins (this may be okay since we add new bins once the
+#                 list bins has at least 1 particle), so the last bin would be 0 anyways
+#         '''
+#         nonzero = len(np.nonzero(self._recordedBins[index])[0])
+#         if nonzero == 0:
+#             PSDbounds = np.linspace(self.originalMin, self.originalMax, self.originalBins+1)
+#             PSDsize = 0.5 * (PSDbounds[1:] + PSDbounds[:-1])
+#             PSD = np.zeros(self.originalBins)
+#         else:
+#             PSDbounds = self._recordedBins[index,:nonzero]
+#             PSD = self._recordedPSD[index,:nonzero-1]
+#             PSDsize = 0.5 * (PSDbounds[1:] + PSDbounds[:-1])
+#         bins = len(PSD)
+#         minBound, maxBound = np.amin(PSDbounds), np.amax(PSDbounds)
+#         return PSDbounds, PSD, PSDsize, bins, minBound, maxBound
+
+#     def _interpolatePSD(self, psd, psdSize, psdBounds, psdBoundsOut, psdSizeOut):
+#         #Resize PSD to desired min, max, bins
+#         oldV = np.sum(psd * psdSize**3)
+#         distDen = psd / (psdBounds[1:] - psdBounds[:-1])
+#         rOld = 0.5 * (psdBounds[1:] + psdBounds[:-1])
+#         psdOut = np.interp(psdSizeOut, rOld, distDen, left=0, right=0) * (psdBoundsOut[1:] - psdBoundsOut[:-1])
+#         newV = np.sum(psdOut * psdSizeOut**3)
+#         if newV != 0:
+#             psdOut *= oldV / newV
+#         else:
+#             psdOut = np.zeros(len(psdOut))
+#         return psdOut
+
+#     def setPSDtoRecordedTime(self, time):
+#         '''
+#         Sets particle size distribution to specific time if recorded
+
+#         Parameter
+#         ---------
+#         time : float
+#             Time to load PSD from, will load to nearest time available
+#         '''
+#         if self._record:
+#             if time <= self._recordedTime[0]:
+#                 print('Input time is lower than smallest recorded time, setting PSD to t = {:.3e}'.format(self._recordedTime[0]))
+#                 self.PSDbounds, self.PSD, self.PSDsize, self.bins, self.min, self.max = self._grabPSDfromIndex(0)
+#             elif time >= self._recordedTime[-1]:
+#                 print('Input time is larger than longest recorded time, setting PSD to t = {:.3e}'.format(self._recordedTime[-1]))
+#                 self.PSDbounds, self.PSD, self.PSDsize, self.bins, self.min, self.max = self._grabPSDfromIndex(-1)
+#             else:
+#                 #Upper and lower PSD
+#                 #Note: horrible naming convention here
+#                 #    Upper PSD refers to the PSD just after time
+#                 #    Lower PSD refers to the PSD just before time
+#                 #This does NOT refer to the PSD with the larger or smaller number of bins
+#                 uind = np.argmax(self._recordedTime > time)
+#                 lind = uind - 1
+
+#                 utime, ltime = self._recordedTime[uind], self._recordedTime[lind]
+#                 uPSDbounds, uPSD, uPSDsize, ubins, umin, umax = self._grabPSDfromIndex(uind)
+#                 lPSDbounds, lPSD, lPSDsize, lbins, lmin, lmax = self._grabPSDfromIndex(lind)
+
+#                 #Interpolate both PSD from lowest bin to largest bin using the larger number of bins
+#                 minOut = np.amin([lmin, umin])
+#                 maxOut = np.amax([lmax, umax])
+#                 binsOut = np.amax([lbins, ubins])
+#                 psdBoundsOut = np.linspace(minOut, maxOut, binsOut+1)
+#                 psdSizeOut = 0.5*(psdBoundsOut[1:] + psdBoundsOut[:-1])
+#                 uPSD = self._interpolatePSD(uPSD, uPSDsize, uPSDbounds, psdBoundsOut, psdSizeOut)
+#                 lPSD = self._interpolatePSD(lPSD, lPSDsize, lPSDbounds, psdBoundsOut, psdSizeOut)
+
+#                 #Now that the bin sizes are the same, we can just interpolate the PSD
+#                 self.PSDbounds = psdBoundsOut
+#                 self.PSDsize = psdSizeOut
+#                 self.PSD = (uPSD - lPSD) * (time - ltime) / (utime - ltime) + lPSD
+#                 self.bins = len(self.PSDsize)
+#                 self.min, self.max = np.amin(self.PSDbounds), np.amax(self.PSDbounds)
+
+#     def setAdaptiveBinSize(self, adaptive):
+#         '''
+#         For Euler implementation, sets whether to change the bin size when
+#         the number of filled bins > maxBins or < minBins
+
+#         If False, the bins will still be if nucleated particles are greater than the max bin size
+#         and bins will still be added when the last bins starts to fill (but this will not change the bin size)
+#         '''
+#         self._adaptiveBinSize = adaptive
+
+#     def setBinConstraints(self, bins = 150, minBins = 100, maxBins = 200):
+#         '''
+#         Sets constraints for minimum and maxinum number of bins over an order of magnitude
+
+#         All bins will be overridden to an even number
+#         Minimum number of bins will be overridden to be at most half of maximum bins
+#         Default bins will be overridden to be halfway between min and max bins if out of range
+#         '''
+#         self.minBins = minBins
+#         self.maxBins = maxBins
+#         self.bins = bins
+
+#     def loadDistribution(self, data):
+#         '''
+#         Creates a particle size distribution from a set of data
+
+#         Parameters
+#         ----------
+#         data : array of floats
+#             Array of data to be inserted into PSD
+#         '''
+#         self.PSD, self.PSDbounds = np.histogram(data, self.PSDbounds)
+#         self.PSD = self.PSD.astype('float')
+
+#     def loadDistributionFunction(self, function):
+#         '''
+#         Creates a particle size distribution from a function
+
+#         Parameters
+#         ----------
+#         function : function
+#             Takes in R and returns density
+#         '''
+#         self.PSD = function(self.PSDsize)
+
+#     def createBackup(self):
+#         '''
+#         Stores current PSD and PSDbounds
+#         '''
+#         self._prevPSD = copy.copy(self.PSD)
+#         self._prevPSDbounds = copy.copy(self.PSDbounds)
+
+#     def revert(self):
+#         '''
+#         Reverts to previous PSD and PSDbounds
+
+#         NOTE: this appears to be unused
+#             (this was used in the previous KWNEuler implementation when the PSD could change within an iteration)
+#             (now it changes between iterations, so we don't need to revert back if something goes wrong)
+#         '''
+#         self.PSD = copy.copy(self._prevPSD)
+#         self.PSDbounds = copy.copy(self._prevPSDbounds)
+#         self.PSDsize = 0.5 * (self.PSDbounds[1:] + self.PSDbounds[:-1])
+#         self.bins = len(self.PSD)
+#         self.min, self.max = self.PSDbounds[0], self.PSDbounds[-1]
+
+#     def changeSizeClasses(self, cMin, cMax, bins = None, resetPSD = False):
+#         '''
+#         Changes the size classes and resets the PSD
+
+#         This is done by linear interpolation of the previous bins and PSD
+#         And interpolating to the new bins and PSD
+#         Due to differences in bin size (thus resolution of the PSD), the number density
+#             could be a little different. To correct for this, we get the 3rd moment of the
+#             previous PSD and the new PSD, and correct the new PSD to have the same 3rd moment
+
+#         Parameters
+#         ----------
+#         cMin : float
+#             Lower bound of PSD
+#         cMax : float
+#             Upper bound of PSD
+#         bins : int
+#             Number of bins
+#         resetPSD : bool (optional)
+#             Whether to reset the PSD (defaults to False)
+#         '''
+#         self.bins = self.bins if bins is None else bins
+#         self.min = cMin
+#         self.max = np.amax([10*self.min, cMax])
+
+#         if resetPSD:
+#             self.reset()
+#         else:
+#             oldV = self.thirdMoment()
+#             distDen = self.PSD / (self.PSDbounds[1:] - self.PSDbounds[:-1])
+#             rOld = 0.5 * (self.PSDbounds[1:] + self.PSDbounds[:-1])
+#             self.reset(False)
+#             self.PSD = np.interp(self.PSDsize, rOld, distDen) * (self.PSDbounds[1:] - self.PSDbounds[:-1])
+#             newV = self.thirdMoment()
+#             if newV != 0:
+#                 self.PSD *= oldV / newV
+#             else:
+#                 self.PSD = np.zeros(self.bins)
+
+#     def addSizeClasses(self, bins = 1):
+#         '''
+#         Adds an additional number of size classes to end of distribution
+
+#         Parameters
+#         ----------
+#         bins : int
+#             Number of bins to add
+#         '''
+#         self.bins += bins
+#         self.PSD = np.append(self.PSD, np.zeros(bins))
+
+#         self.max += bins * (self.PSDbounds[1] - self.PSDbounds[0])
+#         self.PSDbounds = np.linspace(self.min, self.max, self.bins+1)
+#         self.PSDsize = 0.5 * (self.PSDbounds[:-1] + self.PSDbounds[1:])
+
+#     def adjustSizeClassesEuler(self, checkDissolution = False):
+#         '''
+#         1) adds some bins to the end of the PSD if the last bin has at least 1 precipitate
+#             Number of bins is 1/4 of the original number of bins
+#         2) If adaptive bin size is enabled, then two checks
+#             2a) if number of bins > max bins, then resize to have the number of bins be the minimum
+#             2b) if checking dissolution and number of filled bins < 1/2 min bins,
+#                 then resize to last filled bin with the number of bins being the maximum
+
+#         Parameters
+#         ----------
+#         checkDissolution : bool
+#             Whether to check if the PSD is getting smaller and resize accordingly
+
+#         Returns
+#         -------
+#         change : bool
+#             When the number of bins changed
+#         newIndices : int or None
+#             The number of bins added to the PSD
+#             If the size of the bins changed, then this is None to indicate that resizing occured
+#         '''
+#         change = False
+#         newIndices = None
+#         if self.PSD[-1] > 1:
+#             #print('adding bins')
+#             newIndices = self.bins
+#             self.addSizeClasses(int(self.originalBins/4))
+#             change = True
+
+#         if self._adaptiveBinSize:
+#             if self.bins > self.maxBins:
+#                 #print('reducing bins')
+#                 self.changeSizeClasses(self.PSDbounds[0], self.PSDbounds[-1], self.minBins)
+#                 change = True
+#                 newIndices = None
+#             elif checkDissolution and self.PSDbounds[-1] > 10*self.PSDbounds[0]:
+#                 if any(self.PSD > 1) and np.amax(self.PSDsize[self.PSD > 1]) < self.PSDsize[int(self.minBins/2)]:
+#                     #print('splitting bins')
+#                     self.changeSizeClasses(self.PSDbounds[0], np.amax(self.PSDbounds[1:][self.PSD > 1]), self.maxBins)
+#                     change = True
+#                     newIndices = None
+#         return change, newIndices
+
+#     def normalize(self):
+#         '''
+#         Normalizes the PSD to 1
+#         '''
+#         total = self.weightedMoment(0, self.PSDbounds[1:] - self.PSDbounds[:-1])
+#         self.PSD /= total
+
+#     def normalizeToMoment(self, order = 0):
+#         '''
+#         Normalizes the PSD with so that the moment of specified order will be 1
+
+#         Parameters
+#         ----------
+#         order : int (optional)
+#             Order of moment that PSD will be normalized to (defaults to 0)
+#             Using zeroth order will normalize the PSD so the sum of PSD will be 1
+#         '''
+#         total = self.moment(order)
+#         self.PSD /= total
+
+#     def getDissolutionIndex(self, maxDissolution, minIndex = 0):
+#         '''
+#         Finds indices when the volume fraction of particles below this index is
+#         within the maximum amount (fraction-wise) that the PSD is allowed to dissolve
+
+#         So find R_max where int(0, R_max, R^3 * dr) < maxDissolution * int(0, infinity, R^3 * dr)
+#         The index is the correspoinding index to R_max
+
+#         Parameters
+#         ----------
+#         maxDissolution : float
+#             Max fraction allowed to dissolve
+#         minIndex : int
+#             Minimum index which below, all particles are allowed to dissolve
+#             Upper limit on dissolution index
+
+#         Returns
+#         -------
+#         max of [dissolution index, minIndex]
+#         '''
+#         dissFrac = maxDissolution * self.thirdMoment()
+#         dissIndex = np.argmax(self.cumulativeMoment(3) > dissFrac) - 1
+#         if dissIndex < 0:
+#             dissIndex = 0
+#         return np.amax([np.argmax(self.cumulativeMoment(3) > dissFrac), minIndex])
+
+
+#     def getDTEuler(self, currDT, growth, dissolutionIndex, maxBinRatio = 0.4):
+#         '''
+#         Calculates time interval for Euler implementation
+#             dt < dR / (2 * growth rate)
+#         This ensures that at most, only half of particles in one size class can go to another
+
+#         Also finds dt such that the max delta in growth rate is 0.4 dR
+#             We could use 0.5 dR which is the upper limit
+#                 (for a given bin, the max change in density would remove all particles, with 0.5 getting smaller and 0.5 getting bigger)
+#             But 0.4 dR should be slightly more stable
+
+#         TODO: allow variable ratio - this will make it more flexible for testing different time step constraints
+
+#         Parameters
+#         ----------
+#         currDT : float
+#             Current time interval, will be returned if it's smaller than what's given by the contraint
+#         growth : array of floats
+#             Growth rate, must have lenth of bins+1 (or length of PSDbounds)
+#         maxDissolution : float
+#             Maximum volume allowed to dissolve
+#         startIndex : int
+#             First index to look at for growth rate, all indices below startIndex will be ignored
+#         maxBinRatio : float (optional)
+#             Max ratio of particles in bin allowed to move to a nearby bin
+#             Default is 0.4
+#         '''
+#         self.maxRatio = maxBinRatio
+#         growthFilter = growth[dissolutionIndex:-1][self.PSD[dissolutionIndex:] > 0]
+
+#         if len(growthFilter) == 0:
+#             return currDT
+#         else:
+#             if np.amax(np.abs(growthFilter)) == 0:
+#                 return currDT
+#             else:
+#                 return self.maxRatio * (self.PSDbounds[1] - self.PSDbounds[0]) / np.amax(np.abs(growthFilter))
+
+#     def getdXdtEuler(self, flux, nucRate, nucRadius, psd):
+#         '''
+#         dn_i/dt = d(G*n)/dr + nucRate
+
+#         d(G*n)/dr is calculated from two conditions
+#         For positive growth rates - d(G*n)/dr|_i = n_i * flux_i / dr
+#         For negative growth rates - d(G*n)/dr|_i = n_(i-1) * flux_i / dr
+#         TODO : check that the two equations above represent the implementation
+
+#         Parameters
+#         ----------
+#         flux : numpy array (bins+1)
+#             Growth rate of particles in m/s
+#         nucRate : float
+#             Nucleation rate in #/m^3/s
+#         nucRadius : float
+#             Nucleation radius in m
+#         psd : numpy array (bins)
+#             Particle size distribution with number density #/m3
+
+#         Returns
+#         -------
+#         dXdt (bins) - corresponds to dn_i/dt
+#         '''
+#         self._netFlux = np.zeros(self.bins+1)
+#         fluxSign = np.sign(flux)
+#         fluxSign[fluxSign == -1] = 0
+#         dR = self.PSDbounds[1:] - self.PSDbounds[:-1]
+#         self._netFlux[:-1] += flux[:-1] * psd * (1-fluxSign[:-1]) / dR
+#         self._netFlux[1:] += flux[1:] * psd * fluxSign[1:] / dR
+
+#         dXdt = (self._netFlux[:-1] - self._netFlux[1:])
+
+#         #Find size class for nucleated particles
+#         nRad = np.argmax(self.PSDbounds > nucRadius) - 1
+#         dXdt[nRad] += nucRate
+
+#         return dXdt
+
+#     def correctdXdtEuler(self, dt, flux, nucRate, nucRadius, psd):
+#         '''
+#         Given dt, correct the net flux so PSD will not be negative
+#             Essentially, the total number of particles leaving a bin should be less than or equal to the number of particles in the bin
+
+#         Size of fluxes is bins+1 while for PSD, it is bins
+
+#         For fluxes on the right (positive) side of the PSD
+#             We limit fluxes so that J_i+1 * dt < PSD_i
+
+#         For fluxes on the left (negative) side of the PSD
+#             We limit fluxes so that -J_i * dt < PSD_i
+
+#         Normally, this wouldn't be an issue since the time step from getDtEuler would limit J_i*dt to less than half the number of particles in a bin
+#             But because we set a dissolution threshold to ignore (to prevent extremely small dt since growth rate scales by 1/r), the bins below
+#             the dissolution threshold will not follow the constraint we apply in getDtEuler
+
+#         Parameters
+#         ----------
+#         dt : float
+#             time step
+#         flux : numpy array (bins+1)
+#             Growth rate of particles in m/s
+#         nucRate : float
+#             Nucleation rate in #/m^3/s
+#         nucRadius : float
+#             Nucleation radius in m
+#         psd : numpy array (bins)
+#             Particle size distribution with number density #/m3
+
+#         Returns
+#         -------
+#         dXdt (bins) - corresponds to dn_i/dt corrected to avoid negative bins
+#         '''
+#         indBelow = self._netFlux[:-1]*dt < -psd
+#         self._netFlux[:-1][indBelow] = -psd[indBelow] / dt
+#         indAbove = self._netFlux[1:]*dt > psd
+#         self._netFlux[1:][indAbove] = psd[indAbove] / dt
+
+#         dXdt = (self._netFlux[:-1] - self._netFlux[1:])
+
+#         #Find size class for nucleated particles
+#         nRad = np.argmax(self.PSDbounds > nucRadius) - 1
+#         dXdt[nRad] += nucRate
+
+#         return dXdt
+
+#     def updatePBMEuler(self, time, newN):
+#         '''
+#         Updates PBM with new values
+
+#         Parameters
+#         ----------
+#         time : float
+#             New time
+#         newN : numpy array
+#             New number density
+#         '''
+#         self.PSD = newN
+#         self.PSD[self.PSD < 1] = 0
+#         self.record(time)
+
+#     def moment(self, order, weights=None, N=None):
+#         '''
+#         Given arbtrary PSD, return moment
+
+#         Parameters
+#         ----------
+#         order: float
+#             Moment order
+#         weights: np.array (optional)
+#             Weights for each bin (must have length (bins,))
+#             If None, all bins are weighted equally
+#         N: np.array (optional)
+#             PSD / number density (must have length (bins,))
+#             If None, then internal PSD will be used
+#         '''
+#         if N is None:
+#             N = self.PSD
+#         if weights is None:
+#             return np.sum(N * self.PSDsize**order)
+#         else:
+#             return np.sum(weights * N * self.PSDsize**order)
+
+#     def cumulativeMoment(self, order, N=None, weights=None):
+#         '''
+#         Given arbtrary PSD, return cumulative moment (from 0 to max)
+
+#         Parameters
+#         ----------
+#         order: float
+#             Moment order
+#         N: np.array (optional)
+#             PSD / number density (must have length (bins,))
+#             If None, then internal PSD will be used
+#         weights: np.array (optional)
+#             Weights for each bin (must have length (bins,))
+#             If None, all bins are weighted equally
+#         '''
+#         if N is None:
+#             N = self.PSD
+#         if weights is None:
+#             return np.cumsum(N * self.PSDsize**order)
+#         else:
+#             return np.cumsum(weights * N * self.PSDsize**order)
+
+#     def zeroMoment(self, N=None, weights=None):
+#         '''
+#         Sum of N
+#         '''
+#         return self.moment(0, N=N, weights=weights)
+
+#     def firstMoment(self, N=None, weights=None):
+#         '''
+#         Length weighted moment of N
+#         '''
+#         return self.moment(1, N=N, weights=weights)
+
+#     def secondMoment(self, N=None, weights=None):
+#         '''
+#         Area weighted moment of N
+#         '''
+#         return self.moment(2, N=N, weights=weights)
+
+#     def thirdMoment(self, N=None, weights=None):
+#         '''
+#         Volume weighted moment of N
+#         '''
+#         return self.moment(3, N=N, weights=weights)
+
+# def _set_xlim(pbm: PopulationBalanceModel, x, ax):
+#     # If x[0] is very small compare to x[-1], then x bottom is 0
+#     if 5e2*x[0] < x[-1]:
+#         ax.set_xlim([0, x[-1]])
+#     else:
+#         ax.set_xlim([x[0], x[-1]])
+
+# def plotPSD(pbm: PopulationBalanceModel, scale=1, fill=False, ax=None, *args, **kwargs):
+#     '''
+#     Plots the N for each bin as a curve
+
+#     Parameters
+#     ----------
+#     pbm: PopulationBalanceModel
+#     scale : float (optional)
+#         Scale factor for x-axis (defaults to 1)
+#         Note: this is for grain boundary nucleation where the
+#             reported precipitate radius differs from the radius
+#             determined by precipitate curvature
+#     fill : bool (optional)
+#         Will fill area between PSD curve and x-axis (defaults to False)
+#     ax: matplotlib Axes (optional)
+#     *args, **kwargs - extra arguments for plotting
+#     '''
+#     ax = _get_axis(ax)
+#     x = scale*pbm.PSDsize
+
+#     if fill:
+#         ax.fill_between(x, pbm.PSD, np.zeros(len(pbm.PSD)), *args, **kwargs)
+#     else:
+#         ax.plot(x, pbm.PSD, *args, **kwargs)
+#     _set_xlim(pbm, x, ax)
+#     ax.set_ylim(bottom=0)
+#     ax.set_ylabel(r'Frequency (#$/m^3$)')
+
+# def plotPDF(pbm: PopulationBalanceModel, scale=1, fill=False, ax=None, *args, **kwargs):
+#     '''
+#     Plots the distribution density as a curve
+#     Defined as f_i = N_i / (R_i+1/2 - R_i-1/2)
+#         This is such that N = \int(f dR)
+
+#     Parameters
+#     ----------
+#     pbm: PopulationBalanceModel
+#     scale : float (optional)
+#         Scale factor for x-axis (defaults to 1)
+#         Note: this is for grain boundary nucleation where the
+#             reported precipitate radius differs from the radius
+#             determined by precipitate curvature
+#     fill : bool (optional)
+#         Will fill area between PSD curve and x-axis (defaults to False)
+#     ax: matplotlib Axes (optional)
+#     *args, **kwargs - extra arguments for plotting
+#     '''
+#     ax = _get_axis(ax)
+#     x = scale*pbm.PSDsize
+#     y = pbm.PSD / (pbm.PSDbounds[1:] - pbm.PSDbounds[:-1])
+
+#     if fill:
+#         ax.fill_between(x, y, np.zeros(len(y)), *args, **kwargs)
+#     else:
+#         ax.plot(x, y, *args, **kwargs)
+
+#     _set_xlim(pbm, x, ax)
+#     ax.set_ylim(bottom=0)
+#     ax.set_ylabel(r'Distribution Density (#$/m^4$)')
+
+# def plotCDF(pbm: PopulationBalanceModel, scale=1, order=0, ax=None, *args, **kwargs):
+#     '''
+#     Plots cumulative size distribution density
+
+#     Parameters
+#     ----------
+#     axes : Axes
+#         Axis to plot on
+#     scale : float (optional)
+#         Scale factor for x-axis (defaults to 1)
+#         Note: this is for grain boundary nucleation where the
+#             reported precipitate radius differs from the radius
+#             determined by precipitate curvature
+#     order : int (optional)
+#         Moment of specified order
+#     *args, **kwargs - extra arguments for plotting
+#     '''
+#     ax = _get_axis(ax)
+#     x = scale*pbm.PSDsize
+#     # Since we normalize to 1, dividing N_i by (R_i+1/2 - R_i-1/2) cancels out
+#     ax.plot(x, pbm.cumulativeMoment(order) / pbm.moment(order), *args, **kwargs)
+
+#     _set_xlim(pbm, x, ax)
+#     ax.set_ylim([0,1])
+#     ax.set_ylabel(r'Cumulative Frequency')

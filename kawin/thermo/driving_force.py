@@ -350,9 +350,6 @@ def create_compute_driving_force_curvature(ref_element: str) -> DrivingForceFunc
     func = functools.partial(driving_force_curvature_impl, ref_element)
     functools.update_wrapper(func, driving_force_curvature_impl)
     return enumerate_conditions(squeeze_named_tuple(DrivingForceOutput))(func)
-    #return enumerate_conditions(squeeze_named_tuple(DrivingForceOutput))(functools.partial(driving_force_curvature_impl, ref_element))
-    #return functools.partial(driving_force_curvature_impl, ref_element)
-    #return lambda therm, conds, mat, prec, loc_ph_conds=None, cache=None, **kwargs: driving_force_curvature_impl(therm, conds, mat, prec, loc_ph_conds, cache, ref_element, **kwargs)
 
 @enumerate_conditions(squeeze_named_tuple(DrivingForceOutput))
 def compute_driving_force_tangent(
