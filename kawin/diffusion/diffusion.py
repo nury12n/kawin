@@ -1,5 +1,5 @@
 from typing import Protocol
-from abc import abstractmethod
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
 import numpy as np
@@ -56,8 +56,6 @@ class DiffusionModel(DifferentialEquationProcess):
 
     def apply_dxdt(self, state: DiffusionState, dxdt: any, dt: float):
         state.u_frac += dxdt*dt
-
-    def finalize(self, state: DiffusionState):
         # clamp composition
         # Bound u-fraction to not be invalid values
         #   For substitutional - u-fraction = (0, 1)
@@ -69,24 +67,45 @@ class DiffusionModel(DifferentialEquationProcess):
                 state.u_frac[:,i] = np.clip(state.u_frac[:,i], self.min_composition, None)
 
 # -- Temperature protocol and some implementations --
-class DiffusionModelTemperature(Protocol):
-    def __call__(self, time: float, z: np.ndarray) -> np.ndarray:
-        ...
+class DiffusionModelTemperature(ABC):
+    @abstractmethod
+    def compute_temperature(self, time: float, z: np.ndarray) -> np.ndarray:
+        pass
+
+    @abstractmethod
+    def max_dt(self, time: float) -> float:
+        pass
 
 class IsothermalTemperature:
     def __init__(self, T: float):
         self.T = T
 
-    def __call__(self, time: float, z: np.ndarray) -> np.ndarray:
+    def compute_temperature(self, time: float, z: np.ndarray) -> np.ndarray:
         return self.T*np.ones(z.shape[0])
 
+    def max_dt(self, time: float) -> float:
+        return np.inf
+
 class HeatTreatmentProfile:
-    def __init__(self, times: list[float], temperatures: list[float]):
+    def __init__(self, times: list[float], temperatures: list[float], max_temperature_change=1):
         self.times = times
         self.temperatures = temperatures
+        self.max_temperature_change = max_temperature_change
 
-    def __call__(self, time: float, z: np.ndarray) -> np.ndarray:
-        return np.interp(time/3600, self.times, self.temperatures[1], self.temperatures[1][0], self.temperatures[1][-1]) * np.ones(z.shape[0])
+    def compute_temperature(self, time: float, z: np.ndarray) -> np.ndarray:
+        return np.interp(time, self.times, self.temperatures, self.temperatures[0], self.temperatures[-1]) * np.ones(z.shape[0])
+
+    def max_dt(self, time: float) -> float:
+        if time < self.times[0]:
+            return self.times[0] - time
+        elif time > self.times[-1]:
+            return np.inf
+        else:
+            idx = np.searchsorted(self.times, time)
+            # slope dt/dT gives time for change in 1 degree temperature difference
+            slope = np.abs((self.times[idx]-self.times[idx-1])/(self.temperatures[idx]-self.temperatures[idx-1]))
+            min_above = self.times[idx]-time + 1e-6
+            return np.amin([min_above, slope*self.max_temperature_change])
 
 # -- Hash function protocol for LookupTable implementation --
 class HashFunction(Protocol):

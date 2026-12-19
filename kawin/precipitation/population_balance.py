@@ -85,7 +85,11 @@ class PBMModel(ABC):
         ...
 
     @abstractmethod
-    def finalize(self, state: PSDState):
+    def finalize(self, state: PSDState) -> bool:
+        """
+        Returns True if the bin sizes change since this will tell the KWN
+        model to recompute the compositions at the bin sizes/edges
+        """
         ...
 
 @dataclass
@@ -193,8 +197,8 @@ class EulerianPBM (PBMModel):
         state.psd += dxdt*dt
         state.psd[state.psd < self.min_value] = 0
 
-    def finalize(self, state: EulerianPSDState):
-        self.adjust_size_classes(state)
+    def finalize(self, state: EulerianPSDState) -> bool:
+        return self.adjust_size_classes(state)
 
     def change_bins(self, state: EulerianPSDState, cmin: float, cmax: float, bins: int):
         vol_old = PSDState.moment(state, 3)
@@ -317,8 +321,8 @@ class LagrangianPBM (PBMModel):
         state.psd = state.psd[indices]
         state.sizes = state.sizes[indices]
 
-    def finalize(self, state: LagrangianPSDState):
-        pass
+    def finalize(self, state: LagrangianPSDState) -> bool:
+        return True
 
 # class PopulationBalanceModel:
 #     '''

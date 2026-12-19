@@ -37,6 +37,16 @@ NucleationData = namedtuple('NucleationData', [
     'beta'
     ])
 
+
+# TODO: protocol for nucleation rate
+class NucleationRateFunction(Protocol):
+    def __call__(
+            self, therm: Thermodynamics, conditions: dict[v.StateVariable, float],
+            mat: MatrixParameters, prec: PrecipitateParameters,
+            cache: dict[str, any] = None,
+            *args, **kwargs) -> NucleationData:
+        ...
+
 @enumerate_conditions(squeeze_named_tuple(VolumeDrivingForce))
 def compute_volumetric_driving_force(
         therm: Thermodynamics,
@@ -160,7 +170,7 @@ def create_beta_multi(
         ) -> BetaFunction:
     return functools.partial(beta_multi_impl, driving_force_function)
 
-def incubation_time(beta: float, z: float, theta: float = 2) -> float:
+def compute_incubation_time(beta: float, z: float, theta: float = 2) -> float:
     beta = np.atleast_1d(beta)
     z = np.atleast_1d(z)
     tau = np.zeros(beta.shape)
@@ -168,24 +178,27 @@ def incubation_time(beta: float, z: float, theta: float = 2) -> float:
     tau[~indices] = np.nan
     tau[indices] = 1/(theta*beta[indices]*z[indices]**2)
 
-def nucleation_rate(z: float, beta: float, g_crit: float, conditions: dict[v.StateVariable, float], tau: float, time: float = np.inf) -> float:
-    incubation_time = np.amin([np.exp(-tau/time), 1])
-    nuc_rate = z*beta*np.exp(-g_crit/(BOLTZMANN_CONSTANT*conditions[v.T]))*incubation_time
+def compute_incubation(time: float, beta: float, z: float, theta: float = 2) -> float:
+    tau = compute_incubation_time(beta, z, theta)
+    return np.amin([np.exp(-tau/time), 1])
+
+def compute_nucleation_rate(z: float, beta: float, g_crit: float, conditions: dict[v.StateVariable, float], tau: float, time: float = np.inf) -> float:
+    incubation = np.amin([np.exp(-tau/time), 1])
+    nuc_rate = z*beta*np.exp(-g_crit/(BOLTZMANN_CONSTANT*conditions[v.T]))*incubation
     return nuc_rate
 
-def nucleation_radius(conditions: dict[v.StateVariable, float], r_crit: float, prec: PrecipitateParameters) -> float:
+def compute_nucleation_radius(conditions: dict[v.StateVariable, float], r_crit: float, prec: PrecipitateParameters) -> float:
     r_nuc = r_crit + 0.5*np.sqrt(BOLTZMANN_CONSTANT*conditions[v.T]/np.pi*prec.gamma)
     return r_nuc
 
-@enumerate_conditions(squeeze_named_tuple(NucleationData))
-def compute_steady_state_nucleation(
+def steady_state_nucleation_impl(
+        dg_func: DrivingForceFunction,
+        beta_func: BetaFunction,
+        aspect_ratio: float,
         therm: Thermodynamics,
         conditions: dict[v.StateVariable, float],
         mat: MatrixParameters,
         prec: PrecipitateParameters,
-        dg_func: DrivingForceFunction = compute_driving_force_tangent,
-        beta_func: BetaFunction = None,
-        aspect_ratio: float = 1,
         cache: dict[str, any] = None,
         *args, **kwargs) -> NucleationData:
     if cache is None:
@@ -197,7 +210,7 @@ def compute_steady_state_nucleation(
         beta_func = create_beta_binary_general() if therm.num_elements == 2 else create_beta_multi()
     beta = beta_func(therm, conditions, nuc_barrier.r_crit, dg_vol, mat, prec, cache, *args, **kwargs)
     nuc_rate = Z*beta*np.exp(-nuc_barrier.g_crit/(BOLTZMANN_CONSTANT*conditions[v.T]))
-    nuc_radius = nucleation_radius(conditions, nuc_barrier.r_crit, prec)
+    nuc_radius = compute_nucleation_radius(conditions, nuc_barrier.r_crit, prec)
     return NucleationData(
         chemical_driving_force = dg_vol.dg_chem,
         volumetric_driving_force = dg_vol.dg_vol,
@@ -209,6 +222,14 @@ def compute_steady_state_nucleation(
         Z = Z,
         beta = beta
     )
+
+def create_compute_steady_state_nucleation(
+        dg_func: DrivingForceFunction = compute_driving_force_tangent,
+        beta_func: BetaFunction = None,
+        aspect_ratio: float = 1):
+    func = functools.partial(steady_state_nucleation_impl, dg_func, beta_func, aspect_ratio)
+    functools.update_wrapper(func, steady_state_nucleation_impl)
+    return enumerate_conditions(squeeze_named_tuple(NucleationData))(func)
 
 
 # from collections import namedtuple

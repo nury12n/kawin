@@ -47,7 +47,8 @@ class GrowthRateFunction(Protocol):
             self, therm: Thermodynamics, conditions: dict[v.StateVariable, float],
             matrix_phase: str, prec_phase: str, ref_element: str,
             r: float | list[float], g_extra: float | list[float],
-            cache: dict[str, any]=None, **kwargs) -> GrowthRateOutput:
+            cache: dict[str, any]=None,
+            *args, **kwargs) -> GrowthRateOutput:
         ...
 
 def binary_composition_cache_id(matrix_phase, prec_phase):
@@ -115,7 +116,7 @@ def compute_growth_rate_binary(
         r: float | list[float], g_extra: float | list[float],
         cache: dict[str, any]=None,
         interfacial_comp_function: InterfacialCompositionFunction=compute_interfacial_composition_equilibrium,
-        **kwargs) -> GrowthRateOutput:
+        *args, **kwargs) -> GrowthRateOutput:
     """
     For binary system, there is only 1 equation to solve for growth rate, so we can
     obtain it directly from interfacial composition
@@ -172,7 +173,8 @@ def compute_growth_rate_binary(
 def _search_for_two_phase_eq(
         therm: Thermodynamics, conditions: dict[v.StateVariable, float],
         matrix_phase: str, prec_phase: str, cache: dict[str, any],
-        driving_force_output: DrivingForceOutput=None, driving_force_func: DrivingForceFunction=None, **kwargs):
+        driving_force_output: DrivingForceOutput=None, driving_force_func: DrivingForceFunction=None,
+        *args, **kwargs):
     '''
     Given x and a search direction (which should correspond to the composition of precipitate from driving force calc)
     Iteratively search between x and search direction until two phase equilibria is found
@@ -340,7 +342,7 @@ def compute_curvature(
         cache: dict[str, any]=None,
         driving_force_output: DrivingForceOutput=None,
         driving_force_func: DrivingForceFunction=None,
-        **kwargs) -> CurvatureOutput:
+        *args, **kwargs) -> CurvatureOutput:
     """
     Computes factors for computing growth rate:
         mc = 1 / (dx_bar^T * inv(M) * dx_bar)
@@ -376,7 +378,10 @@ def compute_curvature(
     # If either the matrix of precipitate is unstable, then search for two-phase equilibria
     if cs_eq.cs_matrix is None or cs_eq.cs_prec is None:
         cache[eq_cache_id] = None
-        cs_eq = _search_for_two_phase_eq(therm, conditions, matrix_phase, prec_phase, cache, driving_force_output, driving_force_func, **kwargs)
+        cs_eq = _search_for_two_phase_eq(
+            therm, conditions, matrix_phase, prec_phase,
+            cache, driving_force_output, driving_force_func, *args, **kwargs
+            )
         if cs_eq is None:
             return _process_invalid_eq('search', cache[eq_cache_id], cache[curv_cache_id])
 
@@ -395,7 +400,7 @@ def compute_growth_rate_curvature(
         r: float | list[float], g_extra: float | list[float],
         cache: dict[str, any]=None,
         driving_force_output: DrivingForceOutput=None, driving_force_func: DrivingForceFunction=compute_driving_force_tangent,
-        **kwargs) -> GrowthRateOutput:
+        *args, **kwargs) -> GrowthRateOutput:
     """
     Assume small supersaturations, the growth rate can be determined from the
     curvature of the Gibbs free energy. This works for any number of components
@@ -408,7 +413,7 @@ def compute_growth_rate_curvature(
     cache = {} if cache is None else cache
     curv_factor = compute_curvature(
         therm, conditions, matrix_phase, prec_phase, ref_element,
-        cache, driving_force_output, driving_force_func, **kwargs
+        cache, driving_force_output, driving_force_func, *args, **kwargs
         )
     if curv_factor is None:
         return None

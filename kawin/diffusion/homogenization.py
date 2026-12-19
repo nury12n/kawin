@@ -363,8 +363,8 @@ class HomogenizationModel(DiffusionModel):
         y_diff, z_diff = self.mesh.get_diffusivity_coordinates(x)
 
         # temp is (N,e)
-        T_d = self.temperature(state.time, z_diff)
-        T_r = self.temperature(state.time, z_res)
+        T_d = self.temperature.compute_temperature(state.time, z_diff)
+        T_r = self.temperature.compute_temperature(state.time, z_res)
 
         # mob and mu are (N,e)
         conditions = {v.X(e): y_diff[:,self.elements.index(e)] for e in self.elements}
@@ -441,4 +441,5 @@ class HomogenizationModel(DiffusionModel):
         return pairs
 
     def compute_max_dt(self, state: DiffusionState, dxdt: np.ndarray) -> float:
-        return self.max_composition_change / np.amax(np.abs(dxdt[dxdt!=0]))
+        dt = self.max_composition_change / np.amax(np.abs(dxdt[dxdt!=0]))
+        return np.amin([dt, self.temperature.max_dt(state.time)])

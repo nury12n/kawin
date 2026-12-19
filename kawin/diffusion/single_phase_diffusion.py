@@ -46,7 +46,7 @@ class SinglePhaseModel(DiffusionModel):
         y_res, z_res = self.mesh.get_response_coordinates(x)
         y_diff, z_diff = self.mesh.get_diffusivity_coordinates(x)
 
-        T = self.temperature(state.time, z_diff)
+        T = self.temperature.compute_temperature(state.time, z_diff)
         conditions = {v.X(e): y_diff[:,self.elements.index(e)] for e in self.elements}
         conditions[v.T] = T
         conditions[v.P] = self.conditions.get(v.P, 101325)
@@ -73,4 +73,4 @@ class SinglePhaseModel(DiffusionModel):
         return pairs
 
     def compute_max_dt(self, state: DiffusionState, dxdt: np.ndarray) -> float:
-        return self._curr_dt
+        return np.amin([self._curr_dt, self.temperature.max_dt(state.time)])

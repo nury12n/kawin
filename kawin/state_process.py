@@ -93,6 +93,9 @@ class ModelProcess(ABC):
             self.setup_initial_state_data(state)
         return state
 
+    def begin_iteration(self, state: ModelState):
+        pass
+
     @abstractmethod
     def setup_initial_state_data(self, state: ModelState) -> ModelState:
         pass
@@ -105,8 +108,7 @@ class ModelProcess(ABC):
     def progress_state(self, state: ModelState, time: float):
         pass
 
-    @abstractmethod
-    def finalize(self, state: ModelState):
+    def finalize_iteration(self, state: ModelState):
         pass
 
 class Recorder:
@@ -225,7 +227,7 @@ class DiscreteEventProcess(ModelProcess):
     def progress_state(self, state: ModelState, time: float):
         self.execute_event(state, self.next_event_id)
 
-    def finalize(self, state: ModelState):
+    def finalize_iteration(self, state: ModelState):
         if self.update_all_events:
             for e in self.event_generators:
                 e.reset(state)
@@ -253,12 +255,13 @@ class DiscreteEventProcess(ModelProcess):
 class Solver:
     @staticmethod
     def iterate(state: ModelState, process: ModelProcess, t_final: float=None):
+        process.begin_iteration(state)
         t_next = process.get_next_time(state)
         if t_final is not None:
             t_next = np.amin([t_next, t_final])
         process.progress_state(state, t_next)
         state.time = t_next
-        process.finalize(state)
+        process.finalize_iteration(state)
 
     @staticmethod
     def solve(state: ModelState, process: ModelProcess, delta_time: float):
