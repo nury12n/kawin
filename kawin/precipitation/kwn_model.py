@@ -16,10 +16,6 @@ from kawin.precipitation.population_balance import PSDState, EulerianPBM
 
 @dataclass
 class PrecipitationState(ModelState):
-    # not to be recorded
-    solutes: list[str]
-    phases: list[str]
-
     composition: np.array
     xeq_alpha: np.ndarray
     xeq_beta: np.ndarray
@@ -37,30 +33,6 @@ class PrecipitationState(ModelState):
 
     # constructed per phase
     psds: list[PSDState]
-
-    @staticmethod
-    def to_data(state: Self) -> dict[str, np.ndarray]:
-        ...
-
-    @staticmethod
-    def create_dataset() -> dict[str, np.ndarray]:
-        ...
-
-    @staticmethod
-    def append_to_dataset(dataset: dict[str, np.ndarray], data: dict[str, np.ndarray]):
-        ...
-
-    @staticmethod
-    def get_dataset_slice(dataset: dict[str, np.ndarray], idx: int) -> dict[str, np.ndarray]:
-        ...
-
-    @staticmethod
-    def interpolate(a: Self, b: Self, time: float) -> Self:
-        ...
-
-    def psd(self, phase):
-        return self.psds[self.phases.index(phase)]
-
 
 @dataclass
 class Constraints:
@@ -119,6 +91,12 @@ class PrecipitationModel(DifferentialEquationProcess):
         if np.isscalar(temperature):
             self.temperature = IsothermalTemperature(temperature)
 
+        # for non-isothermal, we don't want to constantly update the temperature
+        # so we let the temperature sit at a fixed value until the current temperature changes by
+        # a fixed amount
+        self.lag_temperature = self.temperature(0)
+        self.max_delta_temperature = 5
+
         self.pbm_definition = EulerianPBM(1e-10, 1e-9, 150, 100, 200, 1, 1e-3)
         self.nucleation_cache = {phase: {} for phase in self.phases}
         self.growth_rate_cache = {phase: {} for phase in self.phases}
@@ -145,9 +123,6 @@ class PrecipitationModel(DifferentialEquationProcess):
         self.psd_xbeta = [None for _ in self.phases]
 
     def setup_initial_state_data(self, state: PrecipitationState) -> PrecipitationState:
-        state.solutes = self.solutes
-        state.phases = self.phases
-
         state.composition = np.zeros(len(self.solutes))
         state.xeq_alpha = np.zeros((len(self.phases), len(self.solutes)))
         state.xeq_beta = np.zeros((len(self.phases), len(self.solutes)))

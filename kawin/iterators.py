@@ -17,7 +17,7 @@ class ApplyDerivativeFunction(Protocol):
 class Iterator(Protocol):
     """
     Protocol for iterating a differential equation
-    dxdt_0 is the derivative computed from the Solver at time t
+    dxdt_0 is the derivative computed from the Solver at time t (i.e. beginning of the iteration)
     It is the same output as compute_dxdt but is added to avoid redundant calculation
     """
     def __call__(

@@ -17,9 +17,19 @@ from kawin.diffusion.mesh.mesh_base import MeshBase, DiffusionPair
 
 @dataclass
 class DiffusionState(ModelState):
+    """Only holds u-fraction. Node locations are assumed to be fixed by DiffusionModel.mesh"""
     u_frac: np.ndarray
 
 class DiffusionModel(DifferentialEquationProcess):
+    """
+    Parameters
+    ----------
+    mesh: MeshBase
+    elements: list[str]
+        First element is assumed to be the reference element
+    min_composition: float
+        Defines minimum and maximum composition as to not be 0 or 1. Default = 1e-8
+    """
     state_definition = DiffusionState
 
     def __init__(self, mesh: MeshBase, elements: list[str], min_composition: float = 1e-8):
@@ -39,6 +49,12 @@ class DiffusionModel(DifferentialEquationProcess):
         pass
 
     def setup_initial_state_data(self, state: DiffusionState) -> DiffusionState:
+        """
+        Sets up u-fraction profile from the mesh
+        Mesh is assumed to return the composition profile, so we grab that first, adjust for
+        numerical limits, then convert to u-fraction. We only track the independent elements
+        and remove the reference element
+        """
         state.u_frac = self.mesh.build_response_profile()
         usum = np.sum(state.u_frac, axis=1)
         if np.any(usum < 0) or np.any(usum > 1):

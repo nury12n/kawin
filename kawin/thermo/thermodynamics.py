@@ -46,7 +46,6 @@ EquilibriumCS = namedtuple(
 def two_phase_cache_id(matrix_phase, prec_phase):
     return f'cs_eq_{matrix_phase}_{prec_phase}'
 
-
 def _get_phase(phases: list[str], phase: str=None) -> str:
     """
     Fallback function to grab first phase from list if not supplied
@@ -110,10 +109,10 @@ def local_equilibrium(
     conds: dict[v.StateVariable, float]
         Dictionary of conditions (v.N needs to be included)
     models: dict[str, Model]
-    phase_records : PhaseRecordFactory
+    phase_record_factory : PhaseRecordFactory
     composition_sets: list[CompositionSet] (optional)
         If None, then composition sets will be determined through sampling
-    pDens: int (optional)
+    pdens: int (optional)
         Sampling density when composition sets are not supplied
 
     Returns
@@ -320,7 +319,7 @@ class Thermodynamics:
             parameters = {p: 0 for p in parameters}
         self.parameters: dict[str, float] = parameters
 
-        # models
+        # models, callables and phase record factories
         # TODO: is there a better way to initialize these variables
         self.is_ordered_phase = {p: False for p in precipitates}
         outputs = _build_thermo_models(self.dbf, self.elements, self.matrix, self.precipitates, self.state_variables, self.is_ordered_phase, self.parameters)
@@ -333,9 +332,12 @@ class Thermodynamics:
         self.diffusivity_callables: dict[str, dict[str, callable]] = outputs['diffusivity_callables']
         self.mobility_phase_record_factory: PhaseRecordFactory = outputs['mobility_phase_record_factory']
 
+        # extra parameters for equilibrium
         self.sampling_pdens: int = kwargs.get('sampling_pdens', 2000)      # Sampling density for driving force sampling method
         self.pdens: int = kwargs.get('pdens', 500)                # Sampling density for equilibrium
         self.local_pdens: int = kwargs.get('local_pdens', 10)           # Sampling density for local equilibrium
+
+        # modifiers to mobility models
         self.mobility_correction: dict[str, float] = kwargs.get('mobility_correction', {})   # scale to increase/decrease mobility (proxy for quenched-in vacancies)
         self.vacancy_poor_interstitial_sublattice: dict[str, bool] = kwargs.get('vacancy_poor_interstitial_sublattice', {}) # removes assumption that interstitial sublattice is mostly vacant
 
@@ -381,6 +383,13 @@ def generate_model_subset(therm: Thermodynamics, phases: str | list[str]=None) -
     therm.phase_record_factory.models = sub_models
     return phases, sub_models
 
+"""
+Modifiers to mobility and diffusivity in Thermodynamics
+These restrict functions to only T dependent terms per elements (no mixing terms are implemented here)
+
+TODO: can we have these as static methods in a class as a namespace. It seems a bit awkward as
+      standalone functions
+"""
 class TDependentFunction(Protocol):
     def __call__(self, T: float) -> float:
         pass
@@ -402,6 +411,10 @@ def set_manual_diffusivity(therm: Thermodynamics, func: TDependentFunction, phas
         therm.diffusivity_callables[phase][element] = _generate_T_dependent_function(therm, func)
 
 class ThermodynamicFunction(Protocol):
+    """
+    Base protocol for a thermodynamic function, must always take in Thermodynamics and a set of conditions
+    This is used to standardize calls through pycalphad so we can enumerate conditions
+    """
     def __call__(
             self, therm: Thermodynamics, conditions: dict[v.StateVariable, float | list[float]],
             *args, **kwargs) -> any:
@@ -425,6 +438,9 @@ def enumerate_conditions(squeeze_function = lambda x: x):
         return wrapper
     return decorator
 
+"""
+Helper functions to squeeze an output
+"""
 def squeeze_np_array(x): return np.squeeze(x)
 
 def squeeze_tuple(num_items):
@@ -433,6 +449,9 @@ def squeeze_tuple(num_items):
 def squeeze_named_tuple(obj: namedtuple):
     return lambda outputs: obj(*[np.squeeze([getattr(o,f) for o in outputs]) for f in obj._fields])
 
+"""
+Equilibrium functions
+"""
 def get_eq(
         therm: Thermodynamics, conditions: dict[v.StateVariable, float | list[float]],
         phases: str | list[str]=None) -> Workspace:

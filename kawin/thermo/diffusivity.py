@@ -10,18 +10,21 @@ from kawin.thermo.thermodynamics import Thermodynamics, enumerate_conditions, sq
 import kawin.thermo.mobility as mob_funcs
 
 class InterdiffusivityFunction(Protocol):
+    """Interdiffusivity matrix (N-1,N-1)"""
     def __call__(
             self, therm: Thermodynamics, conditions: dict[v.StateVariable, float | list[float]],
             ref_element: str=None, phase: str=None, cache: dict[str, any]={}, **kwargs) -> np.array:
         ...
 
 class ChemicalDiffusivityFunction(Protocol):
+    """Chemical diffusivity matrix (N,N)"""
     def __call__(
             self, therm: Thermodynamics, conditions: dict[v.StateVariable, float | list[float]],
             phase: str=None, cache: dict[str, any]={}, **kwargs) -> np.array:
         ...
 
 class TracerDiffusivityFunction(Protocol):
+    """Tracer diffusivity array (N,)"""
     def __call__(
             self, therm: Thermodynamics, conditions: dict[v.StateVariable, float | list[float]],
             phase: str=None, cache: dict[str, any]={}, **kwargs) -> np.array:

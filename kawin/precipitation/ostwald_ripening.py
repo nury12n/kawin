@@ -130,9 +130,17 @@ def compute_growth_rate_binary(
     This function can also be modified:
       - Non-spherical particles: dR/dt = f(R) * dR_sph/dt
       - Effective diffusion: dR/dt = dR_ideal/dt / xi(Omega)
+
+    TODO: the cache should take in matrix phase, precipitate phase, T, P, R and GE and build a hash
     """
     cache = {} if cache is None else cache
-    cache_id = binary_composition_cache_id(matrix_phase, prec_phase)
+    hash_items = (
+        matrix_phase, prec_phase,
+        float(conditions[v.T]), float(conditions[v.P]),
+        tuple(np.atleast_1d(r).tolist()), tuple(np.atleast_1d(g_extra).tolist())
+        )
+    cache_id = hash(hash_items)
+    #cache_id = binary_composition_cache_id(matrix_phase, prec_phase)
     int_comp = cache.get(cache_id, None)
     if int_comp is None:
         conditions[v.GE] = g_extra

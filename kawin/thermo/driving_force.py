@@ -22,12 +22,16 @@ DrivingForceOutput = namedtuple(
 )
 
 class DrivingForceFunction(Protocol):
+    """Protocol for computing driving force of a precipitate phase given a matrix phase composition"""
     def __call__(
             self, therm: Thermodynamics, conditions: dict[v.StateVariable, float | list[float]],
             matrix_phase: str, prec_phase: str,
             local_phase_sampling_conditions: dict[v.StateVariable, float]=None, cache: dict[str, any]={}, **kwargs) -> DrivingForceOutput:
         ...
 
+"""
+Cache id helpers
+"""
 def precipitate_samples_cache_id(phase):
     return f'samples_{phase}'
 
@@ -288,6 +292,9 @@ def driving_force_curvature_impl(
     Gets driving force from curvature of free energy function
     Assumes small saturation
 
+    This deliberately breaks the DrivingForceFunction protocol as to not be used
+    directly due to the reference element. See create_compute_driving_force_curvature
+
     Steps:
         1. Compute equilibrium and get composition sets for matrix and precipitate phase
         2. Check for 2 phases and that one phase is the matrix and other phase is precipitate
@@ -347,6 +354,7 @@ def driving_force_curvature_impl(
     )
 
 def create_compute_driving_force_curvature(ref_element: str) -> DrivingForceFunction:
+    """Creates a _compute_driving_force_curvature function that satisfies DrivingForceFunction"""
     func = functools.partial(driving_force_curvature_impl, ref_element)
     functools.update_wrapper(func, driving_force_curvature_impl)
     return enumerate_conditions(squeeze_named_tuple(DrivingForceOutput))(func)

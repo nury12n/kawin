@@ -15,6 +15,7 @@ InterfacialCompositionOutput = namedtuple(
 )
 
 class InterfacialCompositionFunction(Protocol):
+    """Protocol for computing two-phase equilibrium and returning composition"""
     def __call__(
             therm: Thermodynamics, conditions: dict[v.StateVariable, float|list[float]],
             matrix_phase: str, prec_phase: str, **kwargs) -> InterfacialCompositionOutput:
@@ -66,6 +67,9 @@ def interfacial_composition_curvature_impl(
     in the following:
         (x_m - x_m_eq) * dmu_m/dx * (x_p_eq - x_m_eq) = gExtra
         (x_m - x_m_eq) * dmu_m/dx = (x_p - x_peq) * dmu_p/dx
+
+    This deliberately breaks the InterfacialCompositionFunction protocol as to not be used
+    directly due to the reference element. See create_compute_interfacial_composition_curvature
 
     Parameters
     ----------
@@ -139,6 +143,7 @@ def interfacial_composition_curvature_impl(
     )
 
 def create_compute_interfacial_composition_curvature(ref_element: str) -> InterfacialCompositionFunction:
+    """Creates a compute_interfacial_composition_curvature function that satisfies the InterfacialCompositionFunction"""
     func = functools.partial(interfacial_composition_curvature_impl, ref_element)
     functools.update_wrapper(func, interfacial_composition_curvature_impl)
     return enumerate_conditions(squeeze_named_tuple(InterfacialCompositionOutput))(func)

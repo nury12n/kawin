@@ -226,7 +226,7 @@ def steady_state_nucleation_impl(
 def create_compute_steady_state_nucleation(
         dg_func: DrivingForceFunction = compute_driving_force_tangent,
         beta_func: BetaFunction = None,
-        aspect_ratio: float = 1):
+        aspect_ratio: float = 1) -> NucleationRateFunction:
     func = functools.partial(steady_state_nucleation_impl, dg_func, beta_func, aspect_ratio)
     functools.update_wrapper(func, steady_state_nucleation_impl)
     return enumerate_conditions(squeeze_named_tuple(NucleationData))(func)

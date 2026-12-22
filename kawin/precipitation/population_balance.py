@@ -102,6 +102,13 @@ class EulerianPSDState (PSDState):
         sizes = 0.5*(edges[:-1] + edges[1:])
         return cls(psd=np.astype(psd, np.float64), sizes=sizes, edges=edges)
 
+    @classmethod
+    def from_distribution_function(cls, function, N, cmin, cmax):
+        edges = np.linspace(cmin, cmax, N+1)
+        psd = function(edges)
+        sizes = 0.5*(edges[:-1] + edges[1:])
+        return cls(psd=np.astype(psd, np.float64), sizes=sizes, edges=edges)
+
     @property
     def distribution_density(self):
         return self.psd / (self.edges[1:] - self.edges[:-1])
@@ -244,6 +251,13 @@ class LagrangianPSDState (PSDState):
     @classmethod
     def from_distribution(cls, data, *args, **kwargs):
         psd, edges = np.histogram(data, *args, **kwargs)
+        sizes = 0.5*(edges[:-1] + edges[1:])
+        return cls(psd=np.astype(psd, np.float64), sizes=sizes)
+
+    @classmethod
+    def from_distribution_function(cls, function, N, cmin, cmax):
+        edges = np.linspace(cmin, cmax, N+1)
+        psd = function(edges)
         sizes = 0.5*(edges[:-1] + edges[1:])
         return cls(psd=np.astype(psd, np.float64), sizes=sizes)
 

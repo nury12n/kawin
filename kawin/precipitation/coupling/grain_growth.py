@@ -16,6 +16,10 @@ class GrainState (ModelState):
 
 class GrainGrowthModel(DifferentialEquationProcess):
     def __init__(self, gbe=0.5, M=1e-14, alpha=1, m={}, K={}):
+        super().__init__()
+
+        # grain boundary energy, grain boundary mobility
+        # what is alpha? Does that relate the grain shape?
         self.gbe = gbe
         self.M = M
         self.alpha = alpha
@@ -26,31 +30,61 @@ class GrainGrowthModel(DifferentialEquationProcess):
         self._mdefault = 1
         self._Kdefault = 4/3
 
+        # Zener pinning (0 for no pinning)
+        self.zener_drag = 0
+
         self.pbm_definition = EulerianPBM(1e-10, 1e-9, 150, 100, 200, 1, 1e-3)
 
     def setup_initial_state_data(self, state: GrainState) -> GrainState:
+        """Empty state data. This is not that useful"""
         state.r_avg = 0
         state.psd = self.pbm_definition.initialize_state()
         return state
 
-    def load_distribution():
-        pass
+    def initialize_state_from_distribution(self, data, state: GrainState = None, *args, **kwargs):
+        """
+        Initializes state from grain size distribution data
+        This is meant to follow the initialize_state function in ModelProcess
+        """
+        state = self.initialize_state(state)
+        state.psd = self.pbm_definition.state_from_distribution(data, *args, **kwargs)
+        state.psd.psd /= PSDState.moment(state.psd, 3)
+        state.r_avg = self.r_avg(state)
+        return state
 
-    def load_distribution_function():
-        pass
+    def initialize_state_from_function(self, function, state: GrainState = None):
+        """
+        Initializes state from function to describe grain size distribution
+        This is meant to follow the initialize_state function in ModelProcess
+        """
+        state = self.initialize_state(state)
+        state.psd = self.pbm_definition.state_definition.from_distribution_function(function, len(state.psd.psd), state.psd.edges[0], state.psd.edges[1])
+        state.psd.psd /= PSDState.moment(state.psd, 3)
+        state.r_avg = self.r_avg(state)
+        return state
 
     def r_crit(self, state: GrainState):
-        return PSDState.moment(state, 2) / PSDState.moment(state, 1)
+        """Critical grain size (grains < r_crit will dissolve)"""
+        return PSDState.moment(state.psd, 2) / PSDState.moment(state.psd, 1)
 
     def r_avg(self, state: GrainState):
-        return np.cbrt(PSDState.moment(state, 3) / PSDState.moment(state, 0))
+        """Volume weighted average grain size"""
+        return np.cbrt(PSDState.moment(state.psd, 3) / PSDState.moment(state.psd, 0))
 
     def compute_growth_rate(self, state):
-        return self.alpha*self.M*self.gbe*(1/self.r_crit(state) - 1/self.pbm_definition.get_r(state))
+        """
+        dr_i/dt = alpha*M*gamma*(1/r_crit - 1/r_i)
+        """
+        return self.alpha*self.M*self.gbe*(1/self.r_crit(state) - 1/self.pbm_definition.get_r(state.psd))
 
-    def compute_constrained_growth_rate(self, growth_rate, z = 0):
-        upper = growth_rate + self.alpha*self.M*self.gbe*z
-        lower = growth_rate - self.alpha*self.M*self.gbe*z
+    def compute_constrained_growth_rate(self, growth_rate, zener_drag = 0):
+        """
+        Large grains grow at a constrained rate (negative offset by the zener drag)
+        Small grains dissolve at a constrained rate (positive offset by the zener drag)
+        Grains in the middle will have a zero growth rate
+        """
+        upper = growth_rate + self.alpha*self.M*self.gbe*zener_drag
+        lower = growth_rate - self.alpha*self.M*self.gbe*zener_drag
         grow_idx = lower > 0
         dissolve_idx = upper < 0
         cg = np.zeros(len(growth_rate))
@@ -59,21 +93,31 @@ class GrainGrowthModel(DifferentialEquationProcess):
         return cg
 
     def compute_dxdt(self, state: GrainState) -> any:
+        """Converts growth rate dr/dt to PBM compatible dx/dt"""
         self.growth_rate = self.compute_growth_rate(state)
-        self.growth_rate = self.compute_constrained_growth_rate(self.growth_rate, self.z)
-        return self.pbm_definition.compute_dxdt(state, self.growth_rate, -1, -1)
+        self.growth_rate = self.compute_constrained_growth_rate(self.growth_rate, self.zener_drag)
+        return self.pbm_definition.compute_dxdt(state.psd, self.growth_rate, -1, -1)
 
     def compute_max_dt(self, state: GrainState, dxdt: any) -> float:
-        return self.pbm_definition.compute_max_dt(state, dxdt)
+        """Max dt is set by the PBM model"""
+        return self.pbm_definition.compute_max_dt(state.psd, dxdt)
 
     def apply_dxdt(self, state: GrainState, dxdt: any, dt: float):
-        self.pbm_definition.apply_dxdt(state, dxdt, dt)
+        """Since PBM defines dx/dt, PBM also defines how to apply dx/dt"""
+        self.pbm_definition.apply_dxdt(state.psd, dxdt, dt)
+        state.r_avg = self.r_avg(state)
 
     def normalize_by_volume(self, state: GrainState):
-        state.psd.psd /= PSDState.moment(state, 3)
+        """
+        This sets 3rd moment of PSD to always be 1
+        The grain growth model ideally does not change this, but it can diverge
+        from 1 through precision rounding errors
+        """
+        state.psd.psd /= PSDState.moment(state.psd, 3)
 
     def finalize_iteration(self, state: GrainState):
-        self.pbm_definition.adjust_size_classes(state)
+        """Adjust PBM size classes if needed"""
+        self.pbm_definition.adjust_size_classes(state.psd)
         self.normalize_by_volume(state)
         state.r_avg = self.r_avg(state)
 

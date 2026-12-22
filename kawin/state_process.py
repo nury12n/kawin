@@ -31,6 +31,7 @@ class ModelState:
         - trivially converted to a numpy array
         - attributes that are Sequences are of fixed length
         - attributes can be interpolated by (1-alpha)*a + alpha*b
+          - TODO: support attributes that implement their own interpolate function
     """
     time: float
 
@@ -81,55 +82,97 @@ class ModelState:
         alpha = (time-a.time)/(b.time-a.time)
         state = ModelState(time=time)
         for key in a.__dict__.keys():
-            setattr(state, key, (1-alpha)*getattr(a, key) + alpha*getattr(b, key))
+            # If the attribute in the state (a or b) defines an interpolate function, use that
+            # else, fall back to (1-alpha)*a + (alpha)*b
+            if hasattr(getattr(a, key), 'interpolate'):
+                setattr(state, key, getattr(a, key).interpolate(getattr(a, key), getattr(b, key), alpha))
+            else:
+                setattr(state, key, (1-alpha)*getattr(a, key) + alpha*getattr(b, key))
         return state
+
+    def __call__(self, record) -> Self:
+        """this is such a stupid idea lol"""
+        @dataclass
+        class _StateRecord:
+            _state: ModelState
+            _record: any
+
+            def __getattribute__(self, name):
+                if name == '_state' or name == '_record':
+                    return super().__getattribute__(name)
+                if name in self._record.dataset:
+                    return self._record.dataset[name]
+                else:
+                    return self._state.__getattribute__(name)
+
+        state_record = _StateRecord(_state=self, _record=record)
+        return state_record
 
 class ModelProcess(ABC):
     state_definition = ModelState
 
     def initialize_state(self, state: ModelState = None):
+        """
+        Creates a new state if not already exists. Pre-existing states (ex. from a restart)
+        will return since they should already be fully defined
+        """
         if state is None:
             state = ModelState(time=0)
             self.setup_initial_state_data(state)
         return state
 
-    def begin_iteration(self, state: ModelState):
-        pass
-
     @abstractmethod
     def setup_initial_state_data(self, state: ModelState) -> ModelState:
+        """
+        Model specific state setup. An initial state should be able to be
+        fully defined by the model
+        """
+        pass
+
+    def begin_iteration(self, state: ModelState):
+        """Any pre-processing needed before an iteration begins, default is no-op"""
         pass
 
     @abstractmethod
     def get_next_time(self, state: ModelState) -> float:
+        """Polls for next time of simulation"""
         pass
 
     @abstractmethod
     def progress_state(self, state: ModelState, time: float):
+        """Moves state to next time"""
         pass
 
     def finalize_iteration(self, state: ModelState):
+        """Any post processing needed at the end of an iteration, default is no-op"""
         pass
 
 class Recorder:
     """
     Handles recording of states
+
+    state_definition - ModelState subclass to use. This is defined by the model
+    times - recorded times of each state (we get this directly from the ModelState base class)
+    dataset - recorded raw data representation of each state (we get this from the state_definition)
     """
     def __init__(self, model: ModelProcess):
-        self.state_def = model.state_definition
-        # we store our copy of times since we don't know how dataset is implemented
+        self.state_definition = model.state_definition
+        # we store our copy of times since we don't know how dataset is implemented at this point
         self.times = np.array([])
-        self.dataset = self.state_def.create_dataset()
+        self.dataset = self.state_definition.create_dataset()
 
     @property
     def n(self):
+        """Number of entries"""
         return len(self.times)
 
     def record(self, state: ModelState):
-        self.state_def.append_to_dataset(self.dataset, self.state_def.to_data(state))
+        """Records a state into a dataset"""
+        self.state_definition.append_to_dataset(self.dataset, self.state_definition.to_data(state))
         self.times = np.concatenate([self.times, [state.time]])
 
     def __getitem__(self, idx: int) -> ModelState:
+        """Gets a state by idx"""
         # TODO: should we support slicing? Would that return an instance of Recorder
         #       or a slice of dataset. The single idx returns a State however, so I
         #       don't want to be returning different objects
@@ -141,15 +184,18 @@ class Recorder:
         if idx < 0:
             print('idx < 0, setting idx to 0')
             idx = 0
-        return self.state_def.from_data(self.state_def.get_dataset_slice(self.dataset, idx))
+        return self.state_definition.from_data(self.state_definition.get_dataset_slice(self.dataset, idx))
 
     def __setitem__(self, idx: int, value: any):
+        """Modifying recorded states are not allowed"""
         raise ValueError(f"'{self.__class__.__name__}' is read-only")
 
     def __delitem__(self, idx: int):
+        """Modifyed the record is not allowed"""
         raise ValueError(f"'{self.__class__.__name__}' is read-only")
 
     def get_state(self, time: float) -> ModelState:
+        """Returns a state at time. This will require interpolation between two states"""
         if time < self.times[0]:
             t0 = self.times[0]
             print(f'Time < initial time, setting time to {t0}')
@@ -160,11 +206,13 @@ class Recorder:
             return self.index(self.n-1)
 
         idx = np.where(time >= self.times)[0][-1]
-        return self.state_def.interpolate(self[idx], self[idx+1], time)
+        return self.state_definition.interpolate(self[idx], self[idx+1], time)
 
 class DifferentialEquationProcess(ModelProcess):
     """
-    TODO: does this implementation only make sense for explicit schemes?
+    TODO: does this implementation only make sense for explicit schemes? I think so
+    This holds a state within an iteration to store dx/dt and dt. However, dx/dt and dt should
+    be invalid between iterations
     """
     def __init__(self, iterator: Iterator = Iterator.explicit_euler):
         self.dxdt = None
@@ -173,24 +221,42 @@ class DifferentialEquationProcess(ModelProcess):
 
     @abstractmethod
     def compute_dxdt(self, state: ModelState) -> any:
-        """Follows ComputeDerivativeFunction protocol"""
+        """
+        Follows ComputeDerivativeFunction protocol
+        Returns dx/dt needed to update a state. Note that dx/dt does not have
+        to pertain to all state variables. For example, a state with
+        variables A and B could may only need dx/dt for A if B can be derived
+        from the new state of A
+
+        dx/dt can be any data type since apply_dxdt defines how the state is updated
+        """
         pass
 
     @abstractmethod
     def compute_max_dt(self, state: ModelState, dxdt: any) -> float:
+        """Maximum time step given dx/dt"""
         pass
 
     @abstractmethod
     def apply_dxdt(self, state: ModelState, dxdt: any, dt: float):
-        """Follows ApplyDerivativeFunction protocol"""
+        """
+        Follows ApplyDerivativeFunction protocol
+        Updates entire state from dx/dt
+        """
         pass
 
     def get_next_time(self, state: ModelState):
+        """
+        Next time is determined by dt
+        """
         self.dxdt = self.compute_dxdt(state)
         self.dt = self.compute_max_dt(state, self.dxdt)
         return state.time + self.dt
 
     def progress_state(self, state: ModelState, time: float):
+        """
+        Progressing a state to the next time is done through an iterator
+        """
         self.iterator(state, self.compute_dxdt, self.apply_dxdt, self.dxdt, time-state.time)
 
 class EventGenerator(ABC):
@@ -255,6 +321,10 @@ class DiscreteEventProcess(ModelProcess):
 class Solver:
     @staticmethod
     def iterate(state: ModelState, process: ModelProcess, t_final: float=None):
+        """
+        Iterates a state/process pair by 1 step. Since the process can define
+        any time step, t_final can be used to limit the next time
+        """
         process.begin_iteration(state)
         t_next = process.get_next_time(state)
         if t_final is not None:
@@ -265,10 +335,14 @@ class Solver:
 
     @staticmethod
     def solve(state: ModelState, process: ModelProcess, delta_time: float):
+        """
+        Progresses a state/process pair for a set length of time
+        This really just calls iterate until delta_time is reached
+        """
         t_final = state.time + delta_time
         i = 0
         while state.time < t_final:
-            if i % 100 == 0:
+            if i % 10000 == 0:
                 print(i, state.time)
             Solver.iterate(state, process, t_final)
             i += 1
