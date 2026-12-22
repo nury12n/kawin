@@ -32,11 +32,11 @@ class ExtraGibbsModel(Model):
     Subclass of pycalphad Model with extra variable GE
         GE represents any extra contribution to the Gibbs free energy
         such as the Gibbs-Thomson contribution
-    Model.ast is per mole-formula, GE is per mole-atom
+    Model.ast is per mole-formula, GE is an extra energy per mole-atoms
     """
     energy = GM = property(lambda self: self.ast/self._site_ratio_normalization + v.GE)
     formulaenergy = G = property(lambda self: self.ast + v.GE * self._site_ratio_normalization)
-    orderingContribution = OCM = property(lambda self: self.models['ord'])
+    orderingContribution = OCM = property(lambda self: (self.ast - self.ast.xreplace(self.disordering_substitutions)) / self._site_ratio_normalization)
 
 EquilibriumCS = namedtuple(
     'EquilibriumCS',
@@ -468,7 +468,7 @@ def get_eq(
     """
     conds, num_conds = _process_conditions(conditions)
     if num_conds > 1:
-        raise ValueError("Only one set of conditions is supported for global eq")
+        raise ValueError(f"Only one set of conditions is supported for global eq, got {conditions}")
     for key in conds:
         conds[key] = conds[key][0]
     phases, model_subset = generate_model_subset(therm, phases)
@@ -508,7 +508,7 @@ def get_local_eq(
     """
     conds, num_conds = _process_conditions(conditions)
     if num_conds > 1:
-        raise ValueError("Only one set of conditions is supported for local eq")
+        raise ValueError(f"Only one set of conditions is supported for local eq, got {conditions}")
     for key in conds:
         conds[key] = conds[key][0]
     phases, model_subset = generate_model_subset(therm, phases)
@@ -567,7 +567,7 @@ def get_two_phase_eq(
         composition_sets = [eq_cs.cs_matrix, eq_cs.cs_prec]
         conds, num_conds = _process_conditions(conditions)
         if num_conds > 1:
-            raise ValueError("Only one set of conditions is supported for two-phase eq")
+            raise ValueError(f"Only one set of conditions is supported for two-phase eq, got {conditions}")
         result, composition_sets = local_equilibrium(
             therm.dbf, therm.elements, phases,
             conds, sub_models, therm.phase_record_factory, composition_sets,

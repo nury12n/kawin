@@ -7,7 +7,7 @@ import scipy.special as ssp
 from pycalphad import variables as v
 from pycalphad.core.composition_set import CompositionSet
 
-from kawin.thermo.thermodynamics import Thermodynamics, _full_comp_from_conditions, get_two_phase_eq, two_phase_cache_id, EquilibriumCS
+from kawin.thermo.thermodynamics import Thermodynamics, _full_comp_from_conditions, get_two_phase_eq, two_phase_cache_id, EquilibriumCS, _process_conditions
 from kawin.thermo.diffusivity import compute_interdiffusivity
 from kawin.thermo.interfacial_composition import InterfacialCompositionFunction, compute_interfacial_composition_equilibrium
 from kawin.thermo.driving_force import DrivingForceOutput, DrivingForceFunction, compute_driving_force_tangent
@@ -134,19 +134,22 @@ def compute_growth_rate_binary(
     TODO: the cache should take in matrix phase, precipitate phase, T, P, R and GE and build a hash
     """
     cache = {} if cache is None else cache
+    conds, num_conds = _process_conditions(conditions)
+    if num_conds > 1:
+        raise ValueError(f"Only one set of conditions is supported for growth rate, got {conditions}")
     hash_items = (
         matrix_phase, prec_phase,
-        float(conditions[v.T]), float(conditions[v.P]),
+        float(conds[v.T][0]), float(conds[v.P][0]),
         tuple(np.atleast_1d(r).tolist()), tuple(np.atleast_1d(g_extra).tolist())
         )
     cache_id = hash(hash_items)
     #cache_id = binary_composition_cache_id(matrix_phase, prec_phase)
     int_comp = cache.get(cache_id, None)
     if int_comp is None:
-        conditions[v.GE] = g_extra
-        x_comp = interfacial_comp_function(therm, conditions, matrix_phase, prec_phase, **kwargs)
-        conditions[v.GE] = 0
-        x_eq_comp = interfacial_comp_function(therm, conditions, matrix_phase, prec_phase, **kwargs)
+        conds[v.GE] = np.atleast_1d(g_extra)
+        x_comp = interfacial_comp_function(therm, conds, matrix_phase, prec_phase, **kwargs)
+        conds[v.GE] = 0
+        x_eq_comp = interfacial_comp_function(therm, conds, matrix_phase, prec_phase, **kwargs)
         int_comp = InterfacialCompositionCache(
             conditions=conditions,
             x_alpha=x_comp.x_alpha,
