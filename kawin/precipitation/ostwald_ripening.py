@@ -1,5 +1,6 @@
 from collections import namedtuple
-from typing import Protocol
+from typing import Protocol, NamedTuple
+import functools
 
 import numpy as np
 import scipy.special as ssp
@@ -17,30 +18,33 @@ import kawin.thermo.mobility as mob_funcs
 Compute particle growth rates and interfacial composition for Ostwald Ripening processes
 """
 
-InterfacialCompositionCache = namedtuple(
-    'InterfacialCompositionCache',
-    ['conditions', 'x_alpha', 'x_beta', 'x_eq_alpha', 'x_eq_beta']
-    )
+class InterfacialCompositionCache(NamedTuple):
+    conditions: dict
+    x_alpha: np.ndarray
+    x_beta: np.ndarray
+    x_eq_alpha: np.array  # composition of alpha phase for flat interface
+    x_eq_beta: np.array   # composition of beta phase for flat interface
 
-# mc = 1 / (dx_bar^T * inv(M) * dx_bar)
-# dc = inv(Dnkj) * dx_bar / mc
-# gba = inv(d2G_beta/dx2) * d2G_alpha/dx2
-# x_eq_alpha = equilibrium composition of alpha phase
-# x_eq_beta = equilibrium composition of beta phase
-CurvatureOutput = namedtuple(
-    'CurvatureOutput',
-    ['dc', 'mc', 'gba', 'dg', 'beta', 'x_eq_alpha', 'x_eq_beta']
-    )
+class CurvatureOutput(NamedTuple):
+    dc: np.ndarray         # inv(Dnkj) * dx_bar / mc
+    mc: np.ndarray         # 1 / (dx_bar^T * inv(M) * dx_bar)
+    gba: np.ndarray        # inv(d2G_beta/dx2) * d2G_alpha/dx2
+    dg: np.ndarray         # driving force
+    beta: np.ndarray       # impingement rate (we compute it here since it requires the tracer diffs and interfacial comps)
+    x_eq_alpha: np.array   # composition of alpha phase for flat interface
+    x_eq_beta: np.array    # composition of beta phase for flat interface
 
-# growth_rate = dR/dt
-# x_alpha = interfacial composition of alpha phase
-# x_beta = interfacial composition of beta phase
-# x_eq_alpha = equilibrium composition of alpha phase
-# x_eq_beta = equilibrium composition of beta phase
-GrowthRateOutput = namedtuple(
-    'GrowthRateOutput',
-    ['growth_rate', 'x_alpha', 'x_beta', 'x_eq_alpha', 'x_eq_beta']
-    )
+class GrowthRateOutput(NamedTuple):
+    growth_rate: np.array
+    x_alpha: np.ndarray               # interfacial composition of alpha phase
+    x_beta: np.ndarray                # interfacial composition of beta phase
+    x_eq_alpha: np.array              # composition of alpha phase for flat interface
+    x_eq_beta: np.array               # composition of beta phase for flat interface
+
+    # indices of valid compositions
+    #   this is currently only relevant for growth_rate_binary
+    #   since this defines where the offset precipitate surface < matrix surface
+    filter_indices: np.array = None
 
 class GrowthRateFunction(Protocol):
     def __call__(
@@ -110,7 +114,8 @@ def effective_diffusion_distance(omega):
 #   this is based off sweeping the supersaturation from 0 to 1 at an interval of 1e-5
 effective_diffusion_distance.table = EffectiveDiffusionDistanceLookupTable(n=1000, lam_min=-6, lam_max=1)
 
-def compute_growth_rate_binary(
+def growth_rate_binary_impl(
+        guess_conditions: dict[v.StateVariable, float],
         therm: Thermodynamics, conditions: dict[v.StateVariable, float],
         matrix_phase: str, prec_phase: str, ref_element: str,
         r: float | list[float], g_extra: float | list[float],
@@ -147,9 +152,9 @@ def compute_growth_rate_binary(
     int_comp = cache.get(cache_id, None)
     if int_comp is None:
         conds[v.GE] = np.atleast_1d(g_extra)
-        x_comp = interfacial_comp_function(therm, conds, matrix_phase, prec_phase, **kwargs)
+        x_comp = interfacial_comp_function(therm, conds, matrix_phase, prec_phase, guess_conditions=guess_conditions, *args, **kwargs)
         conds[v.GE] = 0
-        x_eq_comp = interfacial_comp_function(therm, conds, matrix_phase, prec_phase, **kwargs)
+        x_eq_comp = interfacial_comp_function(therm, conds, matrix_phase, prec_phase, guess_conditions=guess_conditions, *args, **kwargs)
         int_comp = InterfacialCompositionCache(
             conditions=conditions,
             x_alpha=x_comp.x_alpha,
@@ -160,7 +165,7 @@ def compute_growth_rate_binary(
         cache[cache_id] = int_comp
 
     # interdiffusivity is same for each reference element in a binary system
-    D = compute_interdiffusivity(therm, conditions, therm.nonvacant_elements[0], matrix_phase, **kwargs)
+    D = compute_interdiffusivity(therm, conditions, therm.nonvacant_elements[0], matrix_phase, *args, **kwargs)
 
     ref_index = therm.nonvacant_elements.index(ref_element)
     x = _full_comp_from_conditions(conditions, therm.nonvacant_elements)
@@ -178,8 +183,15 @@ def compute_growth_rate_binary(
         x_alpha=xa,
         x_beta=xb,
         x_eq_alpha=xeqa,
-        x_eq_beta=xeqb
+        x_eq_beta=xeqb,
+        filter_indices=non_zero
         )
+
+def create_compute_growth_rate_binary(guess_conditions: dict[v.StateVariable, float]) -> GrowthRateFunction:
+    """Creates a compute_interfacial_composition_curvature function that satisfies the InterfacialCompositionFunction"""
+    func = functools.partial(growth_rate_binary_impl, guess_conditions)
+    functools.update_wrapper(func, growth_rate_binary_impl)
+    return func
 
 def _search_for_two_phase_eq(
         therm: Thermodynamics, conditions: dict[v.StateVariable, float],
@@ -195,7 +207,7 @@ def _search_for_two_phase_eq(
     '''
     if driving_force_output is None:
         if driving_force_func is not None:
-            driving_force_output = driving_force_func(therm, conditions, matrix_phase, prec_phase, {}, cache, **kwargs)
+            driving_force_output = driving_force_func(therm, conditions, matrix_phase, prec_phase, {}, cache, *args, **kwargs)
             if driving_force_output.x_beta is None:
                 return None
         else:

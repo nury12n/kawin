@@ -1,6 +1,5 @@
 import copy
-from typing import Protocol
-from collections import namedtuple
+from typing import Protocol, NamedTuple
 from functools import wraps
 
 import numpy as np
@@ -38,10 +37,10 @@ class ExtraGibbsModel(Model):
     formulaenergy = G = property(lambda self: self.ast + v.GE * self._site_ratio_normalization)
     orderingContribution = OCM = property(lambda self: (self.ast - self.ast.xreplace(self.disordering_substitutions)) / self._site_ratio_normalization)
 
-EquilibriumCS = namedtuple(
-    'EquilibriumCS',
-    ['chemical_potentials', 'cs_matrix', 'cs_prec']
-    )
+class EquilibriumCS(NamedTuple):
+    chemical_potentials: list[float]
+    cs_matrix: CompositionSet  # matrix composition set
+    cs_prec: CompositionSet    # precipitate composition set
 
 def two_phase_cache_id(matrix_phase, prec_phase):
     return f'cs_eq_{matrix_phase}_{prec_phase}'
@@ -446,7 +445,7 @@ def squeeze_np_array(x): return np.squeeze(x)
 def squeeze_tuple(num_items):
     return lambda outputs: tuple(np.squeeze([o[i] for o in outputs]) for i in range(num_items))
 
-def squeeze_named_tuple(obj: namedtuple):
+def squeeze_named_tuple(obj: NamedTuple):
     return lambda outputs: obj(*[np.squeeze([getattr(o,f) for o in outputs]) for f in obj._fields])
 
 """

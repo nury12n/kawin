@@ -29,11 +29,14 @@ Basic idea:
     TODO: I want an averaging function that can account for both log scale and negative numbers, which are two not so friendly terms
 '''
 from abc import ABC, abstractmethod
-from collections import namedtuple
-from typing import Union, Protocol
+from typing import Protocol, NamedTuple
 import numpy as np
 
-DiffusionPair = namedtuple('DiffusionPair', ['diffusivity', 'response', 'averaging_function', 'at_node_function'], defaults=[None, None, None, None])
+class DiffusionPair(NamedTuple):
+    diffusivity: np.ndarray = None
+    response: np.ndarray = None
+    averaging_function: callable = None  # function defining how to average diffusivity between nodes
+    at_node_function: callable = None    # function defining how to compute diffusivity*response at node
 
 def no_change_at_node(x):
     '''

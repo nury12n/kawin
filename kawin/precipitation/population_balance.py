@@ -177,12 +177,10 @@ class EulerianPBM (PBMModel):
         # so we don't want large growth rates to limit the time step if it only affects a small fraction of the particles
         c = PSDState.cumulative_moment(state, 3)
         frac = self.max_dissolution * c[-1]
-        idx = np.amax([np.argmax(c > frac) - 1, 0])
+        idx = np.amax([np.argmax(c > frac), 0])
 
         filter = growth_rate.drdt[idx:-1][state.psd[idx:] > 0]
         dt = np.inf
-        if growth_rate.nuc_rate != 0:
-            dt = 1
         if len(filter) == 0:
             return dt
         else:
@@ -232,17 +230,20 @@ class EulerianPBM (PBMModel):
     def adjust_size_classes(self, state: EulerianPSDState):
         if state.psd[-1] > self.min_value:
             self.add_size_classes(state, int(self.bins/4))
+            print('add bins')
             return True
 
         if self.adaptive:
             if len(state.psd) > self.max_bins:
                 self.change_bins(state, state.edges[0], state.edges[-1], self.min_bins)
+                print('change bins')
                 return True
 
             if state.edges[-1] > 10*state.edges[0]:
                 if any(state.psd > self.min_value) and np.amax(state.sizes[state.psd > self.min_value]) < state.sizes[int(self.min_bins/2)]:
-                    self.change_bins(state, state.edges[0], state.edges[-1], self.max_bins)
-                return True
+                    self.change_bins(state, state.edges[0], np.amax(state.psd.edges[1:][state.psd > self.min_value]), self.max_bins)
+                    print('reduce bins')
+                    return True
 
         return False
 

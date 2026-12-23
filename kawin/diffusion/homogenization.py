@@ -1,5 +1,4 @@
-from typing import Protocol
-from collections import namedtuple
+from typing import Protocol, NamedTuple
 import functools
 
 import numpy as np
@@ -12,10 +11,11 @@ from kawin.thermo.mobility import expand_u_frac, u_to_x_frac, x_to_u_frac, mobil
 from kawin.diffusion.diffusion import DiffusionModel, DiffusionState, LookupTable, DiffusionModelTemperature, IsothermalTemperature
 from kawin.diffusion.mesh.mesh_base import MeshBase, DiffusionPair, arithmetic_mean, log_mean, harmonic_mean
 
-MobilityData = namedtuple(
-    'MobilityData',
-    ['mobility', 'phases', 'phase_fractions', 'chemical_potentials']
-    )
+class MobilityData(NamedTuple):
+    mobility: list[float]
+    phases: list[str]
+    phase_fractions: list[float]
+    chemical_potentials: list[float]
 
 class AveragingFunction(Protocol):
     """

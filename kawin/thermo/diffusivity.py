@@ -1,5 +1,4 @@
 from typing import Protocol
-from collections import namedtuple
 
 import numpy as np
 

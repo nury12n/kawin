@@ -75,7 +75,7 @@ class PrecipitateParameters:
     strain_energy: StrainEnergyDescription = field(default_factory=lambda: ConstantStrainEnergy(0))
     nucleation_site: NucleationDescription = field(default_factory=lambda: DislocationDescription())
     ar_function: AspectRatioFunction = field(default_factory=lambda: ConstantAspectRatio())
-    parent_phase: list[str] = field(default_factory=lambda: list)
+    parent_phases: list[str] = field(default_factory=lambda: [])
 
     infinite_precipitate_diffusion: bool = True
     r_min: float = 3e-10

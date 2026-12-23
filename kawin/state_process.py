@@ -43,14 +43,14 @@ class ModelState:
           - We can convert the data back to the state
           - We can define how a list of data will be represented
         """
-        return {key: np.array(val) for key, val in state.__dict__.items()}
+        return {key: np.array(copy.deepcopy(val)) for key, val in state.__dict__.items()}
 
     @staticmethod
     def from_data(data: any) -> Self:
         """Converts data representation to a state"""
         state = ModelState(time=0)
         for key, val in data.items():
-            setattr(state, key, np.array(val))
+            setattr(state, key, np.array(copy.deepcopy(val)))
         return state
 
     @staticmethod
@@ -63,10 +63,10 @@ class ModelState:
         """Defines how a state's data representation should be appended to the dataset"""
         if len(dataset) == 0:
             for key, val in data.items():
-                dataset[key] = np.array(val)[np.newaxis,...]
+                dataset[key] = np.array(copy.deepcopy(val))[np.newaxis,...]
         else:
             for key, val in data.items():
-                dataset[key] = np.concatenate([dataset[key], np.array(val)[np.newaxis,...]])
+                dataset[key] = np.concatenate([dataset[key], np.array(copy.deepcopy(val))[np.newaxis,...]])
 
     @staticmethod
     def get_dataset_slice(dataset: any, idx: int) -> any:
@@ -118,6 +118,7 @@ class ModelProcess(ABC):
         """
         if state is None:
             state = ModelState(time=0)
+            state.__class__ = self.state_definition
             self.setup_initial_state_data(state)
         return state
 
@@ -342,7 +343,7 @@ class Solver:
         t_final = state.time + delta_time
         i = 0
         while state.time < t_final:
-            if i % 10000 == 0:
+            if i % 10 == 0:
                 print(i, state.time)
             Solver.iterate(state, process, t_final)
             i += 1

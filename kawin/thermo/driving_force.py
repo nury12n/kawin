@@ -1,25 +1,25 @@
-from typing import Protocol
-from collections import namedtuple
+from typing import Protocol, NamedTuple
 import functools
 
 import numpy as np
 
 from pycalphad import calculate, variables as v
 from pycalphad.core.composition_set import CompositionSet
+from pycalphad.core.light_dataset import LightDataset
 
 from kawin.thermo.thermodynamics import Thermodynamics, enumerate_conditions, squeeze_named_tuple, generate_model_subset, _full_comp_from_conditions
 from kawin.thermo.thermodynamics import local_equilibrium, get_local_eq, get_two_phase_eq, two_phase_cache_id, EquilibriumCS
 import kawin.thermo.mobility as mob_funcs
 
-SampledPointsCache = namedtuple(
-    'SampledPointsCache',
-    ['temperature', 'pressure', 'samples', 'ordered_samples']
-    )
+class SampledPointsCache(NamedTuple):
+    temperature: float
+    pressure: float
+    samples: LightDataset
+    ordered_samples: LightDataset
 
-DrivingForceOutput = namedtuple(
-    'DrivingForceOutput',
-    ['driving_force', 'x_beta']
-)
+class DrivingForceOutput(NamedTuple):
+    driving_force: list[float]
+    x_beta: np.ndarray           # precipitate composition
 
 class DrivingForceFunction(Protocol):
     """Protocol for computing driving force of a precipitate phase given a matrix phase composition"""

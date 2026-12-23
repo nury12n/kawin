@@ -1,5 +1,4 @@
-from typing import Protocol
-from collections import namedtuple
+from typing import Protocol, NamedTuple
 import functools
 
 import numpy as np
@@ -9,10 +8,9 @@ from pycalphad import variables as v
 from kawin.thermo.thermodynamics import Thermodynamics, enumerate_conditions, squeeze_named_tuple, get_eq, _full_comp_from_conditions
 from kawin.thermo.free_energy_hessian import total_dmudx
 
-InterfacialCompositionOutput = namedtuple(
-    'InterfacialCompositionOutput',
-    ['x_alpha', 'x_beta']
-)
+class InterfacialCompositionOutput(NamedTuple):
+    x_alpha: list[float]  # matrix composition
+    x_beta: list[float]   # precipitate composition
 
 class InterfacialCompositionFunction(Protocol):
     """Protocol for computing two-phase equilibrium and returning composition"""

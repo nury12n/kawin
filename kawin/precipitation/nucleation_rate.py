@@ -1,4 +1,4 @@
-from typing import Protocol
+from typing import Protocol, NamedTuple
 from collections import namedtuple
 import functools
 
@@ -15,27 +15,25 @@ from kawin.precipitation.precipitation_parameters import MatrixParameters, Preci
 from kawin.precipitation.ostwald_ripening import compute_curvature, CurvatureOutput
 from kawin.precipitation.parameters.nucleation import nucleation_rcrit, nucleation_gcrit_from_rcrit
 
-VolumeDrivingForce = namedtuple('VolumeDrivingForce', [
-    'dg_vol',
-    'dg_chem',
-    'x_beta'
-])
+class VolumeDrivingForce(NamedTuple):
+    dg_vol: float
+    dg_chem: float
+    x_beta: np.array
 
-NucleationBarrier = namedtuple('NucleationBarrer', [
-    'r_crit', 'g_crit'
-])
+class NucleationBarrier(NamedTuple):
+    r_crit: float
+    g_crit: float
 
-NucleationData = namedtuple('NucleationData', [
-    'chemical_driving_force',
-    'volumetric_driving_force',
-    'g_crit',
-    'r_crit',
-    'nucleation_radius',
-    'nucleation_rate',
-    'precipitate_composition',
-    'Z',
-    'beta'
-    ])
+class NucleationData(NamedTuple):
+    chemical_driving_force: float       # driving force in J/mol
+    volumetric_driving_force: float     # driving force in J/m3
+    g_crit: float                       # height of nucleation barrier
+    r_crit: float                       # critical radius at nucleation barrier
+    nucleation_radius: float            # slight positive offset from r_crit for nucleates to growth
+    nucleation_rate: float              # steady state nucleation rate (1/s). This is really the probability of nucleation for a given site
+    precipitate_composition: np.array
+    Z: float                            # Zeldovich factor
+    beta: float                         # impingement rate
 
 
 # TODO: protocol for nucleation rate
@@ -177,6 +175,7 @@ def compute_incubation_time(beta: float, z: float, theta: float = 2) -> float:
     indices = np.isfinite(z)
     tau[~indices] = np.nan
     tau[indices] = 1/(theta*beta[indices]*z[indices]**2)
+    return np.squeeze(tau)
 
 def compute_incubation(time: float, beta: float, z: float, theta: float = 2) -> float:
     tau = compute_incubation_time(beta, z, theta)
@@ -188,7 +187,7 @@ def compute_nucleation_rate(z: float, beta: float, g_crit: float, conditions: di
     return nuc_rate
 
 def compute_nucleation_radius(conditions: dict[v.StateVariable, float], r_crit: float, prec: PrecipitateParameters) -> float:
-    r_nuc = r_crit + 0.5*np.sqrt(BOLTZMANN_CONSTANT*conditions[v.T]/np.pi*prec.gamma)
+    r_nuc = r_crit + 0.5*np.sqrt(BOLTZMANN_CONSTANT*conditions[v.T]/(np.pi*prec.gamma))
     return r_nuc
 
 def steady_state_nucleation_impl(
@@ -207,7 +206,8 @@ def steady_state_nucleation_impl(
     nuc_barrier = compute_nucleation_barrier(dg_vol, mat, prec, aspect_ratio)
     Z = zeldovich(conditions, nuc_barrier.r_crit, mat, prec)
     if beta_func is None:
-        beta_func = create_beta_binary_general() if therm.num_elements == 2 else create_beta_multi()
+        #beta_func = create_beta_binary_general() if therm.num_elements == 2 else create_beta_multi()
+        beta_func = beta_binary_simple if therm.num_elements == 2 else create_beta_multi()
     beta = beta_func(therm, conditions, nuc_barrier.r_crit, dg_vol, mat, prec, cache, *args, **kwargs)
     nuc_rate = Z*beta*np.exp(-nuc_barrier.g_crit/(BOLTZMANN_CONSTANT*conditions[v.T]))
     nuc_radius = compute_nucleation_radius(conditions, nuc_barrier.r_crit, prec)
