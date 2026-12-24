@@ -79,13 +79,13 @@ class PrecipitateParameters:
 
     infinite_precipitate_diffusion: bool = True
     r_min: float = 3e-10
-    r_driving_force_limit: float = 0
 
-def compute_gibbs_thompson_contribution(mat: MatrixParameters, prec: PrecipitateParameters, radii):
-    ar = prec.ar_function(radii, prec.gamma)
-    nr = prec.shape.normal_radii(ar)
+def compute_gibbs_thompson_contribution(mat: MatrixParameters, prec: PrecipitateParameters, radii, aspect_ratio=None):
+    if aspect_ratio is None:
+        aspect_ratio = prec.ar_function(radii, prec.gamma)
+    nr = prec.shape.normal_radii(aspect_ratio)
     strain = prec.strain_energy.compute(mat.elastic_parameters, nr)
-    thermo_factor = prec.shape.thermo_factor(ar)
+    thermo_factor = prec.shape.thermo_factor(aspect_ratio)
     return prec.volume.vm * (strain + 2*thermo_factor*prec.gamma / radii)
 
 # import numpy as np

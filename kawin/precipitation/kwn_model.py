@@ -95,6 +95,12 @@ class CriticalRadiusConstraint(TimeConstraintFunction):
                 dt = np.amin([dt, self.max_rcrit_change*prev_dt/np.abs((rc_curr-rc_prev)/rc_prev)])
         return dt
 
+@dataclass
+class AspectRatioData:
+    gamma: float
+    r: np.array
+    ar: np.array
+
 class PrecipitationModel(DifferentialEquationProcess):
     state_definition = PrecipitationState
 
@@ -157,6 +163,7 @@ class PrecipitationModel(DifferentialEquationProcess):
         self.prev_dt = None
         self.max_dt = 1e-1
         self.growth_rate: dict[str,GrowthRateOutput] = {phase: None for phase in self.phases}
+        self.aspect_ratio_cache: dict[str,AspectRatioData] = {phase: None for phase in self.phases}
 
     def setup_initial_state_data(self, state: PrecipitationState) -> PrecipitationState:
         """
@@ -203,11 +210,21 @@ class PrecipitationModel(DifferentialEquationProcess):
             conditions[v.X(element)] = state.composition[e]
         return conditions
 
+    def _precipitate_aspect_ratio(self, r, state: PrecipitationState, phase: str):
+        # TODO: account for the possibility of a changing gamma
+        p = self.pidx(phase)
+        if self.aspect_ratio_cache[phase] is None or self.aspect_ratio_cache[phase].gamma != self.precipitates[p].gamma:
+            r = self.pbm_definition.get_r(state.psds[p])
+            ar = self.precipitates[p].ar_function(self.pbm_definition.get_r(state.psds[p]), self.precipitates[p].gamma)
+            self.aspect_ratio_cache[phase] = AspectRatioData(self.precipitates[p].gamma, copy.deepcopy(r), copy.deepcopy(ar))
+        data = self.aspect_ratio_cache[phase]
+        return np.interp(r, data.r, data.ar)
+
     def compute_growth_rate(self, state: PrecipitationState, phase: str):
         p = self.pidx(phase)
         conditions = self.get_conditions(state)
         r = self.pbm_definition.get_r(state.psds[p])
-        ge = compute_gibbs_thompson_contribution(self.matrix, self.precipitates[p], r)
+        ge = compute_gibbs_thompson_contribution(self.matrix, self.precipitates[p], r, self._precipitate_aspect_ratio(r, state, phase))
         self.growth_rate[phase] = self.growth_rate_function(self.therm, conditions, self.matrix.phase, self.precipitates[p].phase, self.ref_element, r, ge, self.growth_rate_cache[phase])
 
     def update_nucleation(self, state: PrecipitationState):
@@ -217,7 +234,7 @@ class PrecipitationModel(DifferentialEquationProcess):
             state.dg[p] = nuc_data.volumetric_driving_force
             state.g_crit[p] = nuc_data.g_crit
             state.r_crit[p] = nuc_data.r_crit
-            state.r_nuc[p] = nuc_data.nucleation_radius if state.r_crit[p] > self.constraints.min_radius else 0
+            state.r_nuc[p] = nuc_data.nucleation_radius
             state.incubation[p] = compute_incubation(state.time, nuc_data.beta, nuc_data.Z)
             state.nuc_rate[p] = nuc_data.nucleation_rate*state.incubation[p]*self.nucleation_sites(state, self.precipitates[p])
 
@@ -257,7 +274,6 @@ class PrecipitationModel(DifferentialEquationProcess):
         for p, phase in enumerate(self.phases):
             prec = self.precipitates[p]
             psd = state.psds[p]
-            r = self.pbm_definition.get_r(psd)
             vol_factor = self.matrix.volume.vm / prec.volume.vm * prec.nucleation_site.volume_factor(prec.gamma, self.matrix.gb_energy)
             state.prec_density[p] = PSDState.moment(psd, 0)
             if state.prec_density[p] < self.constraints.min_nucleate_density:
@@ -267,7 +283,7 @@ class PrecipitationModel(DifferentialEquationProcess):
                 state.vol_frac[p] = 0
                 continue
             state.r_avg[p] = PSDState.moment(psd, 1) / state.prec_density[p]
-            state.ar_avg[p] = PSDState.moment(psd, 0, weights=prec.ar_function(psd.sizes, prec.gamma)) / state.prec_density[p]
+            state.ar_avg[p] = PSDState.moment(psd, 0, weights=self._precipitate_aspect_ratio(psd.sizes, state, phase)) / state.prec_density[p]
             state.vol_frac[p] = np.amin([vol_factor*PSDState.moment(psd, 3), 1])
 
             # compute fconc
@@ -275,18 +291,18 @@ class PrecipitationModel(DifferentialEquationProcess):
                 # go through PBM model since we need to get the composition at the center of the bins
                 # for eulerian, we record composition at edge of bins so we average that
                 # for lagrangian, we record composition at center so we use that directly
-                #comp_avg = 0.5*(self.psd_xbeta[p][:-1] + self.psd_xbeta[p][1:])
                 comp_avg = 0.5*(self.growth_rate[phase].x_beta[:-1] + self.growth_rate[phase].x_beta[1:])
                 for e in range(len(self.solutes)):
-                    state.fconc[p,e] = vol_factor*PSDState.moment(psd, 3, weights=comp_avg[:,e] if len(self.solutes) > 1 else comp_avg)
+                    idx = self.sorted_solutes.index(self.solutes[e])
+                    state.fconc[p,e] = vol_factor*PSDState.moment(psd, 3, weights=comp_avg[:,idx] if len(self.solutes) > 1 else comp_avg)
             else:
                 # go through PBM model since we need to consider either dn/dt for eulerian or dr/dt for lagrangian
                 if prev_state is not None:
-                    #comp_avg = 0.5*(self.psd_xbeta[p][:-1] + self.psd_xbeta[p][1:])
                     comp_avg = 0.5*(self.growth_rate[phase].x_beta[:-1] + self.growth_rate[phase].x_beta[1:])
                     for e in range(len(self.solutes)):
-                        y = vol_factor*np.sum(r**3*(psd.psd - prev_state.psds[p].psd)*(comp_avg[:,e] if len(self.solutes) > 1 else comp_avg))
-                        state.fconc[p,e] += y
+                        idx = self.sorted_solutes.index(self.solutes[e])
+                        y = vol_factor*np.sum(psd.sizes**3*(psd.psd - prev_state.psds[p].psd)*(comp_avg[:,idx] if len(self.solutes) > 1 else comp_avg))
+                        state.fconc[p,e] = prev_state.fconc[p,e] + y
 
             # composition
             if np.sum(state.vol_frac) < 1:
@@ -305,7 +321,9 @@ class PrecipitationModel(DifferentialEquationProcess):
         dxdts = []
         for p, phase in enumerate(self.phases):
             self.compute_growth_rate(state, phase)
-            dxdt = self.pbm_definition.compute_dxdt(state.psds[p], self.growth_rate[phase].growth_rate, state.nuc_rate[p], state.r_nuc[p])
+            ar = self._precipitate_aspect_ratio(self.pbm_definition.get_r(state.psds[p]), state, phase)
+            k = self.precipitates[p].shape.kinetic_factor(ar)
+            dxdt = self.pbm_definition.compute_dxdt(state.psds[p], k*self.growth_rate[phase].growth_rate, state.nuc_rate[p], state.r_nuc[p])
             dxdts.append(dxdt)
 
             for e, element in enumerate(self.solutes):
@@ -342,7 +360,7 @@ class PrecipitationModel(DifferentialEquationProcess):
         self.update_nucleation(state)
 
     def progress_state(self, state, time):
-        """Override for state saving"""
+        """Override to copy the state before iteration"""
         self.prev_state = copy.deepcopy(state)
         self.prev_dt = time - state.time
         super().progress_state(state, time)
@@ -356,5 +374,6 @@ class PrecipitationModel(DifferentialEquationProcess):
                 # reset caches if pbm.finalizes changes the bins
                 self.nucleation_cache[phase] = {}
                 self.growth_rate_cache[phase] = {}
+                self.aspect_ratio_cache[phase] = None
         self.max_dt *= (1+self.constraints.dt_scale)
 

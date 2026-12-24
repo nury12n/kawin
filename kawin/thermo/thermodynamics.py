@@ -42,6 +42,148 @@ class EquilibriumCS(NamedTuple):
     cs_matrix: CompositionSet  # matrix composition set
     cs_prec: CompositionSet    # precipitate composition set
 
+class TDependentFunction(Protocol):
+    def __call__(self, T: float) -> float:
+        ...
+
+class Thermodynamics:
+    g_offset: int = 1 #Small value to add to precipitate phase for when order/disorder models are used
+    state_variables: list[v.StateVariable] = sorted([v.GE, v.N, v.P, v.T], key=str)
+
+    def __init__(
+            self,
+            dbf: Database | str,
+            elements: list[str],
+            matrix: str | list[str],
+            precipitates: str | list[str] = [],
+            parameters: list[str] | dict[str, float] = {},
+            **kwargs
+            ):
+        # database
+        if isinstance(dbf, str):
+            dbf = Database(dbf)
+        self.dbf: Database = dbf
+
+        # elements
+        self.elements: list[str] = sorted(elements)
+        self.nonvacant_elements: list[str] = sorted(set(self.elements) - {'VA'})
+        self.num_elements: int = len(self.nonvacant_elements)
+        self.sort_indices: list[int] = np.argsort(np.argsort(self.nonvacant_elements))
+
+        # phases
+        if isinstance(matrix, str):  # check if a single phase was passed as a string instead of a list of phases.
+            matrix = [matrix]
+        if isinstance(precipitates, str):
+            precipitates = [precipitates]
+        self.matrix: list[float] = matrix
+        self.precipitates: list[float] = precipitates
+        self.phases: list[float] = list(self.matrix) + list(self.precipitates)
+
+        # parameters
+        if isinstance(parameters, list):
+            parameters = {p: 0 for p in parameters}
+        self.parameters: dict[str, float] = parameters
+
+        # models, callables and phase record factories
+        # TODO: is there a better way to initialize these variables
+        self.is_ordered_phase = {p: False for p in precipitates}
+        outputs = _build_thermo_models(self.dbf, self.elements, self.matrix, self.precipitates, self.state_variables, self.is_ordered_phase, self.parameters)
+        self.models: dict[str, Model] = outputs['models']
+        self.phase_record_factory: PhaseRecordFactory = outputs['phase_record_factory']
+
+        outputs = _build_mobility_models(self.dbf, self.elements, self.phases, self.state_variables, self.phase_record_factory, self.parameters)
+        self.mobility_models: dict[str, mob_funcs.MobilityModel] = outputs['mobility_models']
+        self.mobility_callables: dict[str, dict[str, callable]] = outputs['mobility_callables']
+        self.diffusivity_callables: dict[str, dict[str, callable]] = outputs['diffusivity_callables']
+        self.mobility_phase_record_factory: PhaseRecordFactory = outputs['mobility_phase_record_factory']
+
+        # extra parameters for equilibrium
+        self.sampling_pdens: int = kwargs.get('sampling_pdens', 2000)      # Sampling density for driving force sampling method
+        self.pdens: int = kwargs.get('pdens', 500)                # Sampling density for equilibrium
+        self.local_pdens: int = kwargs.get('local_pdens', 10)           # Sampling density for local equilibrium
+
+        # modifiers to mobility models
+        # TODO: mobility_correction should be per phase, not per element
+        self.mobility_correction: dict[str, float] = kwargs.get('mobility_correction', {})   # scale to increase/decrease mobility (proxy for quenched-in vacancies)
+        self.vacancy_poor_interstitial_sublattice: dict[str, bool] = kwargs.get('vacancy_poor_interstitial_sublattice', {}) # removes assumption that interstitial sublattice is mostly vacant
+
+    def update_parameters(self, parameters: dict[str, float]):
+        """
+        Update parameter dictionary with new values
+
+        Parameters
+        ----------
+        parameters : dict {str : float}
+            Dictionary of parameters
+            NOTE: this does not have to be the full list and can also have other parameters in it
+                Only the parameters that are stored upon initialization will be changed
+        """
+        for pm in parameters:
+            if pm in self.parameters:
+                self.parameters[pm] = parameters[pm]
+
+        param_keys, param_values = extract_parameters(self.parameters)
+        for p in self.phases:
+            self.phase_record_factory[p].parameters[:] = np.asarray(param_values, dtype=np.float64)
+            if p in self.mobility_models:
+                self.mobility_phase_record_factory[p].parameters[:] = np.asarray(param_values, dtype=np.float64)
+
+    def _generate_T_dependent_function(self, func: TDependentFunction):
+        index = self.state_variables.index(v.T)
+        return lambda dof: func(dof[index])
+
+    def set_mobility(self, func: TDependentFunction, phase: str, element: str = None):
+        if element is None:
+            self.mobility_callables[phase] = {e: self._generate_T_dependent_function(func) for e in self.nonvacant_elements}
+        else:
+            self.mobility_callables[phase][element] = self._generate_T_dependent_function(func)
+
+    def set_diffusivity(self, func: TDependentFunction, phase: str, element: str = None):
+        if element is None:
+            self.diffusivity_callables[phase] = {e: self._generate_T_dependent_function(func) for e in self.nonvacant_elements}
+        else:
+            self.diffusivity_callables[phase][element] = self._generate_T_dependent_function(func)
+
+class ThermodynamicFunction(Protocol):
+    """
+    Base protocol for a thermodynamic function, must always take in Thermodynamics and a set of conditions
+    This is used to standardize calls through pycalphad so we can enumerate conditions
+    """
+    def __call__(
+            self, therm: Thermodynamics, conditions: dict[v.StateVariable, float | list[float]],
+            *args, **kwargs) -> any:
+        ...
+
+def enumerate_conditions(squeeze_function = lambda x: x):
+    """
+    Decorator to loop through pycalphad conditions and return outputs as list
+
+    Parameters
+    ----------
+    squeeze_func: callable
+        Takes in a list of inputs and converts them to a pretty list
+    """
+    def decorator(func: ThermodynamicFunction):
+        @wraps(func)
+        def wrapper(therm: Thermodynamics, conditions: dict[v.StateVariable, float | list[float]], *args, **kwargs):
+            conds, num_conds = _process_conditions(conditions)
+            results = [func(therm, {key: value[i] for key, value in conds.items()}, *args, **kwargs) for i in range(num_conds)]
+            return squeeze_function(results)
+        return wrapper
+    return decorator
+
+"""
+Helper functions to squeeze an output
+"""
+def squeeze_np_array(x): return np.squeeze(x)
+
+def squeeze_tuple(num_items):
+    return lambda outputs: tuple(np.squeeze([o[i] for o in outputs]) for i in range(num_items))
+
+def squeeze_named_tuple(obj: NamedTuple):
+    return lambda outputs: obj(*[np.squeeze([getattr(o,f) for o in outputs]) for f in obj._fields])
+
+
 def two_phase_cache_id(matrix_phase, prec_phase):
     return f'cs_eq_{matrix_phase}_{prec_phase}'
 
@@ -279,88 +421,6 @@ def _build_mobility_models(dbf: Database, elements: list[str], phases: list[str]
         'mobility_phase_record_factory': mobility_phase_record_factory
     }
 
-
-class Thermodynamics:
-    g_offset: int = 1 #Small value to add to precipitate phase for when order/disorder models are used
-    state_variables: list[v.StateVariable] = sorted([v.GE, v.N, v.P, v.T], key=str)
-
-    def __init__(
-            self,
-            dbf: Database | str,
-            elements: list[str],
-            matrix: str | list[str],
-            precipitates: str | list[str] = [],
-            parameters: list[str] | dict[str, float] = {},
-            **kwargs
-            ):
-        # database
-        if isinstance(dbf, str):
-            dbf = Database(dbf)
-        self.dbf: Database = dbf
-
-        # elements
-        self.elements: list[str] = sorted(elements)
-        self.nonvacant_elements: list[str] = sorted(set(self.elements) - {'VA'})
-        self.num_elements: int = len(self.nonvacant_elements)
-        self.sort_indices: list[int] = np.argsort(np.argsort(self.nonvacant_elements))
-
-        # phases
-        if isinstance(matrix, str):  # check if a single phase was passed as a string instead of a list of phases.
-            matrix = [matrix]
-        if isinstance(precipitates, str):
-            precipitates = [precipitates]
-        self.matrix: list[float] = matrix
-        self.precipitates: list[float] = precipitates
-        self.phases: list[float] = list(self.matrix) + list(self.precipitates)
-
-        # parameters
-        if isinstance(parameters, list):
-            parameters = {p: 0 for p in parameters}
-        self.parameters: dict[str, float] = parameters
-
-        # models, callables and phase record factories
-        # TODO: is there a better way to initialize these variables
-        self.is_ordered_phase = {p: False for p in precipitates}
-        outputs = _build_thermo_models(self.dbf, self.elements, self.matrix, self.precipitates, self.state_variables, self.is_ordered_phase, self.parameters)
-        self.models: dict[str, Model] = outputs['models']
-        self.phase_record_factory: PhaseRecordFactory = outputs['phase_record_factory']
-
-        outputs = _build_mobility_models(self.dbf, self.elements, self.phases, self.state_variables, self.phase_record_factory, self.parameters)
-        self.mobility_models: dict[str, mob_funcs.MobilityModel] = outputs['mobility_models']
-        self.mobility_callables: dict[str, dict[str, callable]] = outputs['mobility_callables']
-        self.diffusivity_callables: dict[str, dict[str, callable]] = outputs['diffusivity_callables']
-        self.mobility_phase_record_factory: PhaseRecordFactory = outputs['mobility_phase_record_factory']
-
-        # extra parameters for equilibrium
-        self.sampling_pdens: int = kwargs.get('sampling_pdens', 2000)      # Sampling density for driving force sampling method
-        self.pdens: int = kwargs.get('pdens', 500)                # Sampling density for equilibrium
-        self.local_pdens: int = kwargs.get('local_pdens', 10)           # Sampling density for local equilibrium
-
-        # modifiers to mobility models
-        self.mobility_correction: dict[str, float] = kwargs.get('mobility_correction', {})   # scale to increase/decrease mobility (proxy for quenched-in vacancies)
-        self.vacancy_poor_interstitial_sublattice: dict[str, bool] = kwargs.get('vacancy_poor_interstitial_sublattice', {}) # removes assumption that interstitial sublattice is mostly vacant
-
-def update_parameters(therm: Thermodynamics, parameters: dict[str, float]):
-    """
-    Update parameter dictionary with new values
-
-    Parameters
-    ----------
-    parameters : dict {str : float}
-        Dictionary of parameters
-        NOTE: this does not have to be the full list and can also have other parameters in it
-            Only the parameters that are stored upon initialization will be changed
-    """
-    for pm in parameters:
-        if pm in therm.parameters:
-            therm.parameters[pm] = parameters[pm]
-
-    param_keys, param_values = extract_parameters(therm.parameters)
-    for p in therm.phases:
-        therm.phase_record_factory[p].parameters[:] = np.asarray(param_values, dtype=np.float64)
-        if p in therm.mobility_models:
-            therm.mobility_phase_record_factory[p].parameters[:] = np.asarray(param_values, dtype=np.float64)
-
 def generate_model_subset(therm: Thermodynamics, phases: str | list[str]=None) -> tuple[list[str], dict[str, Model]]:
     """
     Creates a subset of phases and models and updates the phase records accordingly
@@ -381,72 +441,6 @@ def generate_model_subset(therm: Thermodynamics, phases: str | list[str]=None) -
     # so we need to make sure that the phase record models align with the subset of phases
     therm.phase_record_factory.models = sub_models
     return phases, sub_models
-
-"""
-Modifiers to mobility and diffusivity in Thermodynamics
-These restrict functions to only T dependent terms per elements (no mixing terms are implemented here)
-
-TODO: can we have these as static methods in a class as a namespace. It seems a bit awkward as
-      standalone functions
-"""
-class TDependentFunction(Protocol):
-    def __call__(self, T: float) -> float:
-        pass
-
-def _generate_T_dependent_function(therm: Thermodynamics, func: TDependentFunction):
-    index = therm.state_variables.index(v.T)
-    return lambda dof: func(dof[index])
-
-def set_manual_mobility(therm: Thermodynamics, func: TDependentFunction, phase: str, element: str = None):
-    if element is None:
-        therm.mobility_callables[phase] = {e: _generate_T_dependent_function(therm, func) for e in therm.nonvacant_elements}
-    else:
-        therm.mobility_callables[phase][element] = _generate_T_dependent_function(therm, func)
-
-def set_manual_diffusivity(therm: Thermodynamics, func: TDependentFunction, phase: str, element: str = None):
-    if element is None:
-        therm.diffusivity_callables[phase] = {e: _generate_T_dependent_function(therm, func) for e in therm.nonvacant_elements}
-    else:
-        therm.diffusivity_callables[phase][element] = _generate_T_dependent_function(therm, func)
-
-class ThermodynamicFunction(Protocol):
-    """
-    Base protocol for a thermodynamic function, must always take in Thermodynamics and a set of conditions
-    This is used to standardize calls through pycalphad so we can enumerate conditions
-    """
-    def __call__(
-            self, therm: Thermodynamics, conditions: dict[v.StateVariable, float | list[float]],
-            *args, **kwargs) -> any:
-        ...
-
-def enumerate_conditions(squeeze_function = lambda x: x):
-    """
-    Decorator to loop through pycalphad conditions and return outputs as list
-
-    Parameters
-    ----------
-    squeeze_func: callable
-        Takes in a list of inputs and converts them to a pretty list
-    """
-    def decorator(func: ThermodynamicFunction):
-        @wraps(func)
-        def wrapper(therm: Thermodynamics, conditions: dict[v.StateVariable, float | list[float]], *args, **kwargs):
-            conds, num_conds = _process_conditions(conditions)
-            results = [func(therm, {key: value[i] for key, value in conds.items()}, *args, **kwargs) for i in range(num_conds)]
-            return squeeze_function(results)
-        return wrapper
-    return decorator
-
-"""
-Helper functions to squeeze an output
-"""
-def squeeze_np_array(x): return np.squeeze(x)
-
-def squeeze_tuple(num_items):
-    return lambda outputs: tuple(np.squeeze([o[i] for o in outputs]) for i in range(num_items))
-
-def squeeze_named_tuple(obj: NamedTuple):
-    return lambda outputs: obj(*[np.squeeze([getattr(o,f) for o in outputs]) for f in obj._fields])
 
 """
 Equilibrium functions

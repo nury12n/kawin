@@ -160,8 +160,11 @@ class EulerianPBM (PBMModel):
         flux[1:] += drdt[1:]*state.psd*s[1:]/dr
 
         dxdt = flux[:-1] - flux[1:]
-        idx = np.argmax(state.edges > nuc_radius) - 1
-        dxdt[idx] += nuc_rate
+        if nuc_radius > state.edges[0]:
+            idx = np.argmax(state.edges > nuc_radius) - 1
+            dxdt[idx] += nuc_rate
+        else:
+            dxdt[0] += nuc_rate
 
         return EulerianPBM.GrowthRate(
             dxdt=dxdt,
@@ -196,9 +199,11 @@ class EulerianPBM (PBMModel):
         flux[1:][idx_above] = state.psd[idx_above]/dt
 
         dxdt = flux[:-1] - flux[1:]
-        idx = np.argmax(state.edges > growth_rate.nuc_radius) - 1
-        dxdt[idx] += growth_rate.nuc_rate
-
+        if growth_rate.nuc_radius > state.edges[0]:
+            idx = np.argmax(state.edges > growth_rate.nuc_radius) - 1
+            dxdt[idx] += growth_rate.nuc_rate
+        else:
+            dxdt[0] += growth_rate.nuc_rate
         state.psd += dxdt*dt
         state.psd[state.psd < self.min_value] = 0
 
@@ -228,24 +233,26 @@ class EulerianPBM (PBMModel):
         state.sizes[idx:] = 0.5*(state.edges[idx:-1]+state.edges[idx+1:])
 
     def adjust_size_classes(self, state: EulerianPSDState):
+        change = False
         if state.psd[-1] > self.min_value:
+            val = state.psd[-1]
             self.add_size_classes(state, int(self.bins/4))
             print('add bins')
-            return True
+            change = True
 
         if self.adaptive:
             if len(state.psd) > self.max_bins:
                 self.change_bins(state, state.edges[0], state.edges[-1], self.min_bins)
                 print('change bins')
-                return True
+                change = True
 
             if state.edges[-1] > 10*state.edges[0]:
                 if any(state.psd > self.min_value) and np.amax(state.sizes[state.psd > self.min_value]) < state.sizes[int(self.min_bins/2)]:
                     self.change_bins(state, state.edges[0], np.amax(state.psd.edges[1:][state.psd > self.min_value]), self.max_bins)
                     print('reduce bins')
-                    return True
+                    change = True
 
-        return False
+        return change
 
 @dataclass
 class LagrangianPSDState (PSDState):
