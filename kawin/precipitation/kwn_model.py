@@ -96,10 +96,11 @@ class CriticalRadiusConstraint(TimeConstraintFunction):
         return dt
 
 @dataclass
-class AspectRatioData:
+class StrainEnergyCacheData:
     gamma: float
     r: np.array
     ar: np.array
+    ge: np.array
 
 class PrecipitationModel(DifferentialEquationProcess):
     state_definition = PrecipitationState
@@ -163,7 +164,7 @@ class PrecipitationModel(DifferentialEquationProcess):
         self.prev_dt = None
         self.max_dt = 1e-1
         self.growth_rate: dict[str,GrowthRateOutput] = {phase: None for phase in self.phases}
-        self.aspect_ratio_cache: dict[str,AspectRatioData] = {phase: None for phase in self.phases}
+        self.strain_energy_cache: dict[str,StrainEnergyCacheData] = {phase: None for phase in self.phases}
 
     def setup_initial_state_data(self, state: PrecipitationState) -> PrecipitationState:
         """
@@ -210,21 +211,29 @@ class PrecipitationModel(DifferentialEquationProcess):
             conditions[v.X(element)] = state.composition[e]
         return conditions
 
-    def _precipitate_aspect_ratio(self, r, state: PrecipitationState, phase: str):
-        # TODO: account for the possibility of a changing gamma
+    def _precipitate_strain_energy_cache(self, state: PrecipitationState, phase: str):
         p = self.pidx(phase)
-        if self.aspect_ratio_cache[phase] is None or self.aspect_ratio_cache[phase].gamma != self.precipitates[p].gamma:
+        if self.strain_energy_cache[phase] is None or self.strain_energy_cache[phase].gamma != self.precipitates[p].gamma:
             r = self.pbm_definition.get_r(state.psds[p])
             ar = self.precipitates[p].ar_function(self.pbm_definition.get_r(state.psds[p]), self.precipitates[p].gamma)
-            self.aspect_ratio_cache[phase] = AspectRatioData(self.precipitates[p].gamma, copy.deepcopy(r), copy.deepcopy(ar))
-        data = self.aspect_ratio_cache[phase]
-        return np.interp(r, data.r, data.ar)
+            ge = compute_gibbs_thompson_contribution(self.matrix, self.precipitates[p], r, ar)
+            self.strain_energy_cache[phase] = StrainEnergyCacheData(self.precipitates[p].gamma, copy.deepcopy(r), copy.deepcopy(ar), copy.deepcopy(ge))
+        return self.strain_energy_cache[phase]
+
+    def _precipitate_aspect_ratio(self, r, state: PrecipitationState, phase: str):
+        cache = self._precipitate_strain_energy_cache(state, phase)
+        return np.interp(r, cache.r, cache.ar)
+
+    def _precipitate_strain_energy(self, r, state: PrecipitationState, phase: str):
+        cache = self._precipitate_strain_energy_cache(state, phase)
+        return np.interp(r, cache.r, cache.ge)
 
     def compute_growth_rate(self, state: PrecipitationState, phase: str):
         p = self.pidx(phase)
         conditions = self.get_conditions(state)
         r = self.pbm_definition.get_r(state.psds[p])
-        ge = compute_gibbs_thompson_contribution(self.matrix, self.precipitates[p], r, self._precipitate_aspect_ratio(r, state, phase))
+        ge = self._precipitate_strain_energy(r, state, phase)
+        #ge = compute_gibbs_thompson_contribution(self.matrix, self.precipitates[p], r, self._precipitate_aspect_ratio(r, state, phase))
         self.growth_rate[phase] = self.growth_rate_function(self.therm, conditions, self.matrix.phase, self.precipitates[p].phase, self.ref_element, r, ge, self.growth_rate_cache[phase])
 
     def update_nucleation(self, state: PrecipitationState):
@@ -250,6 +259,8 @@ class PrecipitationModel(DifferentialEquationProcess):
 
         # DislocationDescription is a subclass of BulkDescription, so we test this first
         # TODO: this should go into the NucleationDescription to support custom descriptions
+        #   I think we need a dataclass to store nucleation site data (i.e. n0, grain size, etc)
+        #   rather than storing it in the matrix object
         if isinstance(prec.nucleation_site, DislocationDescription):
             filled = np.sum([PSDState.moment(state.psds[self.pidx(p.phase)], 1) for p in self.precipitates if isinstance(p.nucleation_site, DislocationDescription)])
             sites += NucleationSites.dislocation_n0(self.matrix.dislocation_density, self.matrix.volume.vm) - filled*(AVOGADROS_NUMBER/self.matrix.volume.vm)**(1/3)
@@ -374,6 +385,6 @@ class PrecipitationModel(DifferentialEquationProcess):
                 # reset caches if pbm.finalizes changes the bins
                 self.nucleation_cache[phase] = {}
                 self.growth_rate_cache[phase] = {}
-                self.aspect_ratio_cache[phase] = None
+                self.strain_energy_cache[phase] = None
         self.max_dt *= (1+self.constraints.dt_scale)
 

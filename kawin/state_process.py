@@ -4,6 +4,8 @@ from collections.abc import Sequence
 from typing import Protocol, Self
 from functools import wraps
 import copy
+import time
+import numbers
 
 import numpy as np
 
@@ -147,6 +149,12 @@ class ModelProcess(ABC):
     def finalize_iteration(self, state: ModelState):
         """Any post processing needed at the end of an iteration, default is no-op"""
         pass
+
+    def print_header(self, state: ModelState):
+        print('iter, sim_time, clock_time')
+
+    def print_state(self, state: ModelState, iteration: int, clock_time: float):
+        print(f'{iteration}, {state.time:.5e}, {clock_time:.5e}')
 
 class Recorder:
     """
@@ -319,6 +327,78 @@ class DiscreteEventProcess(ModelProcess):
 #         for p in self.processes:
 #             p.finalize(state)
 
+class OutputScheduler (ABC):
+    def __init__(self, n=None, time=None):
+        self.n = n
+        if self.n is None:
+            self._n_idx = None
+        else:
+            self._n_idx = -1 if isinstance(self.n, numbers.Integral) else 0
+
+        self.time = time
+        if self.time is None:
+            self._time_idx = None
+        else:
+            self._time_idx = 0
+
+    def can_output(self, state: ModelState, iteration):
+        if self.n is not None:
+            if self._n_idx == -1:
+                if iteration % self.n == 0: return True
+            else:
+                if self._n_idx >= len(self.n): return False
+                if iteration % self.n[self._n_idx] == 0:
+                    self._n_idx += 1
+                    return True
+
+        if self.time is not None:
+            if np.isscalar(self.time):
+                if state.time >= self._time_idx:
+                    self._time_idx += self.time
+                    return True
+            else:
+                #print(self._time_idx, len(self.time))
+                if self._time_idx >= len(self.time): return False
+                #print('  ', state.time, self.time[self._time_idx])
+                if state.time >= self.time[self._time_idx]:
+                    self._time_idx += 1
+                    return True
+        return False
+
+    @abstractmethod
+    def output(self, state: ModelState, process: ModelProcess, iteration, clock_time):
+        pass
+
+    def adjust_next_time(self, state: ModelState, next_time: float):
+        if self.time is None: return next_time
+        if np.isscalar(self.time):
+            if next_time >= self._time_idx:
+                return self._time_idx
+        else:
+            if self._time_idx >= len(self.time): return next_time
+            if next_time >= self.time[self._time_idx]:
+                return self.time[self._time_idx]
+        return next_time
+
+class NullScheduler (OutputScheduler):
+    def output(self, state: ModelState, process: ModelProcess, iteration, clock_time):
+        pass
+
+class PrintScheduler (OutputScheduler):
+    def output(self, state: ModelState, process: ModelProcess, iteration, clock_time):
+        if self.can_output(state, iteration): process.print_state(state, iteration, clock_time)
+
+class RecordScheduler (OutputScheduler):
+    def __init__(self, recorder: Recorder, n=None, time=None, print_state=True):
+        super().__init__(n, time)
+        self.recorder = recorder
+        self.print_state = print_state
+
+    def output(self, state: ModelState, process: ModelProcess, iteration, clock_time):
+        if self.can_output(state, iteration):
+            self.recorder.record(state)
+            if self.print_state: process.print_state(state, iteration, clock_time)
+
 class Solver:
     @staticmethod
     def iterate(state: ModelState, process: ModelProcess, t_final: float=None):
@@ -335,15 +415,27 @@ class Solver:
         process.finalize_iteration(state)
 
     @staticmethod
-    def solve(state: ModelState, process: ModelProcess, delta_time: float):
+    def solve(
+        state: ModelState, process: ModelProcess, delta_time: float,
+        output_schedulers: list[OutputScheduler] = None
+        ):
         """
         Progresses a state/process pair for a set length of time
         This really just calls iterate until delta_time is reached
         """
+        if output_schedulers is None:
+            output_schedulers = [NullScheduler()]
+        if not isinstance(output_schedulers, list):
+            output_schedulers = [output_schedulers]
+
+        process.print_header(state)
+        t0 = time.time()
         t_final = state.time + delta_time
         i = 0
         while state.time < t_final:
-            if i % 10 == 0:
-                print(i, state.time)
-            Solver.iterate(state, process, t_final)
+            next_time = t_final
+            for s in output_schedulers:
+                s.output(state, process, i, time.time()-t0)
+                next_time = s.adjust_next_time(state, next_time)
+            Solver.iterate(state, process, next_time)
             i += 1
