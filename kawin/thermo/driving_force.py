@@ -168,7 +168,7 @@ def _sample_precipitate_cs(
     idx = np.argmax(diff)
 
     prec_cs = CompositionSet(therm.phase_record_factory[prec_phase])
-    state_variables = np.array([state_cond[v.GE], state_cond[v.N], state_cond[v.P], state_cond[v.T]], dtype=np.float64)
+    state_variables = np.array([state_cond[sv] for sv in therm.phase_record_factory.state_variables], dtype=np.float64)
     y = np.array(y[idx][:prec_cs.phase_record.phase_dof], dtype=np.float64)
     prec_cs.update(y, 1, state_variables)
 
@@ -428,7 +428,7 @@ def compute_driving_force_tangent(
         return None, None
 
     # NOTE: we assume that v.GE is the first state variable in alphabetical order
-    dg = prec_eq_results.x[0]
+    dg = prec_cs[0].dof[prec_cs[0].phase_record.state_variables.index(v.GE)]
     xb = np.array(prec_cs[0].X)
 
     #Check if precipitate composition at equilibrium is the matrix composition

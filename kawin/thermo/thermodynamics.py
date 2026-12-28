@@ -8,7 +8,9 @@ from tinydb import where
 from pycalphad import Workspace, Model, Database, calculate, variables as v
 from pycalphad.codegen.phase_record_factory import PhaseRecordFactory
 from pycalphad.core.composition_set import CompositionSet
-from pycalphad.core.utils import extract_parameters
+from pycalphad.core.condition_rows import equilibrium_problem
+from pycalphad.core.minimizer import local_equilibrium as pycalphad_local_equilibrium
+from pycalphad.core.utils import extract_parameters, get_state_variables
 from pycalphad.core.solver import Solver, SolverResult
 
 import kawin.thermo.mobility as mob_funcs
@@ -48,7 +50,7 @@ class TDependentFunction(Protocol):
 
 class Thermodynamics:
     g_offset: int = 1 #Small value to add to precipitate phase for when order/disorder models are used
-    state_variables: list[v.StateVariable] = sorted([v.GE, v.N, v.P, v.T], key=str)
+    state_variables: list[v.StateVariable] = sorted(get_state_variables(conds=[v.GE, v.N, v.P, v.T]), key=str)
 
     def __init__(
             self,
@@ -258,17 +260,15 @@ def local_equilibrium(
 
     Returns
     -------
-    SolverResult, list of composition sets
+    pycalphad Equilibrium (convergence, chemical potentials and stable composition sets), and the list of composition
+    sets, which keeps only the stable composition sets
     '''
     # Broadcasting conditions not supported
     #cur_conds = {str(k): float(v) for k, v in conds.items()}
     cur_conds = {k: np.squeeze(v) for k, v in conds.items()}
 
     # State variables are in alphabetical order
-    if v.GE in cur_conds:
-        state_variables = np.array([cur_conds[v.GE], cur_conds[v.N], cur_conds[v.P], cur_conds[v.T]], dtype=np.float64)
-    else:
-        state_variables = np.array([0, cur_conds[v.N], cur_conds[v.P], cur_conds[v.T]], dtype=np.float64)
+    state_variables = np.array([cur_conds.get(sv, 0) for sv in phase_record_factory.state_variables], dtype=np.float64)
     if composition_sets is None:
         # Note: filter_phases() not called, so all specified phases must be valid
         composition_sets = []
@@ -310,9 +310,10 @@ def local_equilibrium(
 
 
     # Calculate a local equilibrium for the specified phases
-    solver = Solver()
-    #print('initial', composition_sets)
-    result = solver.solve(composition_sets, cur_conds)
+    result = pycalphad_local_equilibrium(composition_sets, equilibrium_problem(cur_conds, composition_sets[0].phase_record))
+    composition_sets[:] = result.composition_sets
+    # TODO: since comp sets are in result, we should just return result
+    # and grab the comp sets in downstream functions
     return result, composition_sets
 
 def _force_disorder(dbf: Database, phase: str):
