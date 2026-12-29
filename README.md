@@ -14,6 +14,21 @@ Goals
 - Functions that are able to take in a scalar or vector input will use decorators to implement this behavior rather than splitting the function into two parts (for example, I had something like `compute_interdiffusivity` and `_compute_interdiffusivity_single` where the latter only computed for a scalar input, but the former would call the latter to take in scalar or vector inputs)
 - Differential equation based models will not be forced to abide to the base model in how the state and derivatives should be implemented. Instead, the model is allowed to hold the state and derivatives in any format as long as it can define how the derivative can be applied to the state
 - Models should no long be limited to differential equations (and for explicit schemes either). We should allow explicit and implicit implementations as well as arbitrary processes (i.e. stochastic processes). Coupling multiple models should allow for each model to have their own integration scheme.
+- Migrate to uv, though I feel like this is more of peer pressure rather than preference
+
+TODOs
+- Get grain growth coupling, strength coupling and non-isothermal sims working again
+- For non-isothermal, implement Scheil additivity rule for incubation time
+- Make mobility correction phase based instead of element based
+- Move nucleation site calculation to the nucleation parameters module rather than implementing it directly in the kwn model
+- stopping conditions for all models
+- interpolation between Euler PBM
+- Lagrangian PBM
+- TTT diagrams
+- Work on variable naming a bit more. Most egregious is the PBM with PSD and PDF
+- Better handling of state and record objects. What's the best way to interpret a record to follow the same behavior as a state
+- redo unit tests
+- since we can easily do it now, maybe show how the mean radius KWN model can be implemented
 
 Installation
 ------------

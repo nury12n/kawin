@@ -358,6 +358,14 @@ class OutputScheduler (ABC):
         else:
             self._time_idx = 0
 
+    @abstractmethod
+    def print_to_cli(self):
+        pass
+
+    @abstractmethod
+    def output(self, state: ModelState, process: ModelProcess, iteration, clock_time):
+        pass
+
     def can_output(self, state: ModelState, iteration):
         if self.n is not None:
             if self._n_idx == -1:
@@ -374,17 +382,11 @@ class OutputScheduler (ABC):
                     self._time_idx += self.time
                     return True
             else:
-                #print(self._time_idx, len(self.time))
                 if self._time_idx >= len(self.time): return False
-                #print('  ', state.time, self.time[self._time_idx])
                 if state.time >= self.time[self._time_idx]:
                     self._time_idx += 1
                     return True
         return False
-
-    @abstractmethod
-    def output(self, state: ModelState, process: ModelProcess, iteration, clock_time):
-        pass
 
     def adjust_next_time(self, state: ModelState, next_time: float):
         if self.time is None: return next_time
@@ -398,10 +400,16 @@ class OutputScheduler (ABC):
         return next_time
 
 class NullScheduler (OutputScheduler):
+    def print_to_cli(self):
+        return False
+
     def output(self, state: ModelState, process: ModelProcess, iteration, clock_time):
         pass
 
 class PrintScheduler (OutputScheduler):
+    def print_to_cli(self):
+        return True
+
     def output(self, state: ModelState, process: ModelProcess, iteration, clock_time):
         if self.can_output(state, iteration): process.print_state(state, iteration, clock_time)
 
@@ -410,6 +418,9 @@ class RecordScheduler (OutputScheduler):
         super().__init__(n, time)
         self.recorder = recorder
         self.print_state = print_state
+
+    def print_to_cli(self):
+        return self.print_state
 
     def output(self, state: ModelState, process: ModelProcess, iteration, clock_time):
         if self.can_output(state, iteration):
@@ -445,7 +456,12 @@ class Solver:
         if not isinstance(output_schedulers, list):
             output_schedulers = [output_schedulers]
 
-        process.print_header(state)
+        # print model headers if any schedulers will output to cli
+        for s in output_schedulers:
+            if s.print_to_cli():
+                process.print_header(state)
+                break
+
         t0 = time.time()
         t_final = state.time + delta_time
         i = 0
@@ -456,3 +472,6 @@ class Solver:
                 next_time = s.adjust_next_time(state, next_time)
             Solver.iterate(state, process, next_time)
             i += 1
+
+        for s in output_schedulers:
+            s.output(state, process, i, time.time()-t0)

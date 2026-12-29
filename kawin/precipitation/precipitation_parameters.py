@@ -9,7 +9,7 @@ from kawin.precipitation.parameters.volume import Volume
 from kawin.precipitation.parameters.shape_factors import ShapeDescription, SphereDescription
 from kawin.precipitation.parameters.strain_energy import StrainEnergyDescription, MatrixElasticParameters, ConstantStrainEnergy, elastic_constants_to_t2
 from kawin.precipitation.parameters.strain_energy import AspectRatioFunction, ConstantAspectRatio
-from kawin.precipitation.parameters.nucleation import NucleationDescription, DislocationDescription
+from kawin.precipitation.parameters.nucleation import NucleationDescription, DislocationDescription, NucleationSites
 from kawin.precipitation.population_balance import PSDState
 
 class PrecipitationModelTemperature(ABC):
@@ -59,10 +59,7 @@ class MatrixParameters:
     volume: Volume
 
     elastic_parameters: MatrixElasticParameters = field(default_factory=lambda: MatrixElasticParameters(elastic_constants_to_t2(0,0,0)))
-    bulk_n0: float = 1e30
-    dislocation_density: float = 5e12
-    grain_size: float = 100
-    grain_aspect_ratio: float = 1
+    nucleation_sites: NucleationSites = field(default_factory=lambda: NucleationSites())
     gb_energy: float = 0.3
     theta: float = 2
 

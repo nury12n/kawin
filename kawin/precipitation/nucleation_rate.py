@@ -178,6 +178,7 @@ def compute_incubation_time(beta: float, z: float, theta: float = 2) -> float:
     return np.squeeze(tau)
 
 def compute_incubation(time: float, beta: float, z: float, theta: float = 2) -> float:
+    if time == 0: return 0
     tau = compute_incubation_time(beta, z, theta)
     return np.amin([np.exp(-tau/time), 1])
 
