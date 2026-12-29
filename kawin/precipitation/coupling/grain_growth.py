@@ -14,7 +14,9 @@ class GrainState (ModelState):
     r_avg: float
     psd: PSDState
 
-class GrainGrowthModel(DifferentialEquationProcess):
+class GrainGrowthModel(DifferentialEquationProcess[GrainState]):
+    state_definition = GrainState
+
     def __init__(self, gbe=0.5, M=1e-14, alpha=1, m={}, K={}):
         super().__init__()
 
