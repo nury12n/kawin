@@ -48,7 +48,7 @@ class GrainGrowthModel(DifferentialEquationProcess):
         """
         state = self.initialize_state(state)
         state.psd = self.pbm_definition.state_from_distribution(data, *args, **kwargs)
-        state.psd.psd /= PSDState.moment(state.psd, 3)
+        state.psd.psd /= state.psd.moment(3)
         state.r_avg = self.r_avg(state)
         return state
 
@@ -59,17 +59,17 @@ class GrainGrowthModel(DifferentialEquationProcess):
         """
         state = self.initialize_state(state)
         state.psd = self.pbm_definition.state_definition.from_distribution_function(function, len(state.psd.psd), state.psd.edges[0], state.psd.edges[1])
-        state.psd.psd /= PSDState.moment(state.psd, 3)
+        state.psd.psd /= state.psd.moment(3)
         state.r_avg = self.r_avg(state)
         return state
 
     def r_crit(self, state: GrainState):
         """Critical grain size (grains < r_crit will dissolve)"""
-        return PSDState.moment(state.psd, 2) / PSDState.moment(state.psd, 1)
+        return state.psd.moment(2) / state.psd.moment(1)
 
     def r_avg(self, state: GrainState):
         """Volume weighted average grain size"""
-        return np.cbrt(PSDState.moment(state.psd, 3) / PSDState.moment(state.psd, 0))
+        return np.cbrt(state.psd.moment(3) / state.psd.moment(0))
 
     def compute_growth_rate(self, state):
         """
@@ -113,7 +113,7 @@ class GrainGrowthModel(DifferentialEquationProcess):
         The grain growth model ideally does not change this, but it can diverge
         from 1 through precision rounding errors
         """
-        state.psd.psd /= PSDState.moment(state.psd, 3)
+        state.psd.psd /= state.psd.moment(3)
 
     def finalize_iteration(self, state: GrainState):
         """Adjust PBM size classes if needed"""

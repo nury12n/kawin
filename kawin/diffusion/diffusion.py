@@ -20,7 +20,7 @@ class DiffusionState(ModelState):
     """Only holds u-fraction. Node locations are assumed to be fixed by DiffusionModel.mesh"""
     u_frac: np.ndarray
 
-class DiffusionModel(DifferentialEquationProcess):
+class DiffusionModel(DifferentialEquationProcess[DiffusionState]):
     """
     Parameters
     ----------

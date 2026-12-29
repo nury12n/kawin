@@ -102,7 +102,7 @@ class StrainEnergyCacheData:
     ar: np.array
     ge: np.array
 
-class PrecipitationModel(DifferentialEquationProcess):
+class PrecipitationModel(DifferentialEquationProcess[PrecipitationState]):
     state_definition = PrecipitationState
 
     def __init__(
@@ -255,28 +255,28 @@ class PrecipitationModel(DifferentialEquationProcess):
                 state.xeq_beta[p,e] = self.growth_rate[phase].x_eq_beta[idx] if len(self.solutes) > 1 else self.growth_rate[phase].x_eq_beta
 
     def nucleation_sites(self, state: PrecipitationState, prec: PrecipitateParameters):
-        sites = np.sum([4*np.pi*PSDState.moment(state.psds[self.pidx(phase)],2)*(AVOGADROS_NUMBER/self.precipitates[self.pidx(phase)].volume.vm)**(2/3) for phase in prec.parent_phases])
+        sites = np.sum([4*np.pi*state.psds[self.pidx(phase)].moment(2)*(AVOGADROS_NUMBER/self.precipitates[self.pidx(phase)].volume.vm)**(2/3) for phase in prec.parent_phases])
 
         # DislocationDescription is a subclass of BulkDescription, so we test this first
         # TODO: this should go into the NucleationDescription to support custom descriptions
         #   I think we need a dataclass to store nucleation site data (i.e. n0, grain size, etc)
         #   rather than storing it in the matrix object
         if isinstance(prec.nucleation_site, DislocationDescription):
-            filled = np.sum([PSDState.moment(state.psds[self.pidx(p.phase)], 1) for p in self.precipitates if isinstance(p.nucleation_site, DislocationDescription)])
+            filled = np.sum([state.psds[self.pidx(p.phase)].moment(1) for p in self.precipitates if isinstance(p.nucleation_site, DislocationDescription)])
             sites += NucleationSites.dislocation_n0(self.matrix.dislocation_density, self.matrix.volume.vm) - filled*(AVOGADROS_NUMBER/self.matrix.volume.vm)**(1/3)
         elif isinstance(prec.nucleation_site, BulkDescription):
-            filled = np.sum([PSDState.moment(state.psds[self.pidx(p.phase)], 0) for p in self.precipitates if isinstance(p.nucleation_site, BulkDescription)])
+            filled = np.sum([state.psds[self.pidx(p.phase)].moment(0) for p in self.precipitates if isinstance(p.nucleation_site, BulkDescription)])
             sites += self.matrix.bulk_n0 - filled
         elif isinstance(prec.nucleation_site, GrainBoundaryDescription):
             b = prec.nucleation_site.gb_removal(prec.gamma, self.matrix.gb_energy)
-            filled = np.sum([b*PSDState.moment(state.psds[self.pidx(p.phase)], 2) for p in self.precipitates if isinstance(p.nucleation_site, GrainBoundaryDescription)])
+            filled = np.sum([b*state.psds[self.pidx(p.phase)].moment(2) for p in self.precipitates if isinstance(p.nucleation_site, GrainBoundaryDescription)])
             sites += NucleationSites.gb_area_n0(self.matrix.grain_size, self.matrix.grain_aspect_ratio, self.matrix.volume.vm) - filled*(AVOGADROS_NUMBER/self.matrix.volume.vm)**(2/3)
         elif isinstance(prec.nucleation_site, GrainEdgeDescription):
             b = np.sqrt(1-prec.nucleation_site.compute_gbk(prec.gamma, self.matrix.gb_energy)**2)
-            filled = np.sum([b*PSDState.moment(state.psds[self.pidx(p.phase)], 1) for p in self.precipitates if isinstance(p.nucleation_site, GrainEdgeDescription)])
+            filled = np.sum([b*state.psds[self.pidx(p.phase)].moment(1) for p in self.precipitates if isinstance(p.nucleation_site, GrainEdgeDescription)])
             sites += NucleationSites.gb_edge_n0(self.matrix.grain_size, self.matrix.grain_aspect_ratio, self.matrix.volume.vm) - filled*(AVOGADROS_NUMBER/self.matrix.volume.vm)**(1/3)
         elif isinstance(prec.nucleation_site, GrainCornerDescription):
-            filled = np.sum([PSDState.moment(state.psds[self.pidx(p.phase)], 0) for p in self.precipitates if isinstance(p.nucleation_site, GrainCornerDescription)])
+            filled = np.sum([state.psds[self.pidx(p.phase)].moment(0) for p in self.precipitates if isinstance(p.nucleation_site, GrainCornerDescription)])
             sites += NucleationSites.gb_corner_n0(self.matrix.grain_size, self.matrix.grain_aspect_ratio, self.matrix.volume.volume) - filled
 
         return np.amax([sites, 0])
@@ -286,16 +286,16 @@ class PrecipitationModel(DifferentialEquationProcess):
             prec = self.precipitates[p]
             psd = state.psds[p]
             vol_factor = self.matrix.volume.vm / prec.volume.vm * prec.nucleation_site.volume_factor(prec.gamma, self.matrix.gb_energy)
-            state.prec_density[p] = PSDState.moment(psd, 0)
+            state.prec_density[p] = psd.moment(0)
             if state.prec_density[p] < self.constraints.min_nucleate_density:
                 state.r_avg[p] = 0
                 state.ar_avg[p] = 0
                 state.fconc[p,:] = 0
                 state.vol_frac[p] = 0
                 continue
-            state.r_avg[p] = PSDState.moment(psd, 1) / state.prec_density[p]
-            state.ar_avg[p] = PSDState.moment(psd, 0, weights=self._precipitate_aspect_ratio(psd.sizes, state, phase)) / state.prec_density[p]
-            state.vol_frac[p] = np.amin([vol_factor*PSDState.moment(psd, 3), 1])
+            state.r_avg[p] = psd.moment(1) / state.prec_density[p]
+            state.ar_avg[p] = psd.moment(0, weights=self._precipitate_aspect_ratio(psd.sizes, state, phase)) / state.prec_density[p]
+            state.vol_frac[p] = np.amin([vol_factor*psd.moment(3), 1])
 
             # compute fconc
             if prec.infinite_precipitate_diffusion:
@@ -305,7 +305,7 @@ class PrecipitationModel(DifferentialEquationProcess):
                 comp_avg = 0.5*(self.growth_rate[phase].x_beta[:-1] + self.growth_rate[phase].x_beta[1:])
                 for e in range(len(self.solutes)):
                     idx = self.sorted_solutes.index(self.solutes[e])
-                    state.fconc[p,e] = vol_factor*PSDState.moment(psd, 3, weights=comp_avg[:,idx] if len(self.solutes) > 1 else comp_avg)
+                    state.fconc[p,e] = vol_factor*psd.moment(3, weights=comp_avg[:,idx] if len(self.solutes) > 1 else comp_avg)
             else:
                 # go through PBM model since we need to consider either dn/dt for eulerian or dr/dt for lagrangian
                 if prev_state is not None:

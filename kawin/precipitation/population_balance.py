@@ -12,43 +12,41 @@ import matplotlib.pyplot as plt
 from kawin.plot_utils import _get_axis, _adjust_kwargs
 
 @dataclass
-class PSDState:
+class PSDState (ABC):
     psd: np.array
     sizes: np.array
 
-    @staticmethod
-    def moment(state: Self, order = 1, weights=None):
+    def moment(self, order = 1, weights=None):
         if weights is None:
-            return np.sum(state.psd*state.sizes**order)
+            return np.sum(self.psd*self.sizes**order)
         else:
-            return np.sum(weights*state.psd*state.sizes**order)
+            return np.sum(weights*self.psd*self.sizes**order)
 
-    @staticmethod
-    def cumulative_moment(state: Self, order = 1, weights=None):
+    def cumulative_moment(self, order = 1, weights=None):
         if weights is None:
-            return np.cumsum(state.psd*state.sizes**order)
+            return np.cumsum(self.psd*self.sizes**order)
         else:
-            return np.cumsum(weights*state.psd*state.sizes**order)
+            return np.cumsum(weights*self.psd*self.sizes**order)
 
-    @staticmethod
-    def cdf(state: Self, order = 1, weights=None):
-        return PSDState.cumulative_moment(state, order, weights) / PSDState.moment(state, order, weights)
+    def cdf(self, order = 1, weights=None):
+        return self.cumulative_moment(order, weights) / self.moment(order, weights)
 
-    @staticmethod
-    def zero_moment(state: Self, weights=None):
-        return PSDState.moment(state, 0, weights)
+    def zero_moment(self, weights=None):
+        return self.moment(0, weights)
 
-    @staticmethod
-    def first_moment(state: Self, weights=None):
-        return PSDState.moment(state, 1, weights)
+    def first_moment(self, weights=None):
+        return self.moment(1, weights)
 
-    @staticmethod
-    def second_moment(state: Self, weights=None):
-        return PSDState.moment(state, 2, weights)
+    def second_moment(self, weights=None):
+        return self.moment(2, weights)
 
-    @staticmethod
-    def third_moment(state: Self, weights=None):
-        return PSDState.moment(state, 3, weights)
+    def third_moment(self, weights=None):
+        return self.moment(3, weights)
+
+    @property
+    @abstractmethod
+    def distribution_density(self):
+        pass
 
 # Loosely follows a DifferentialEquationProcess,
 # but we compute dxdt from an external process rather than the state by itself
@@ -178,7 +176,7 @@ class EulerianPBM (PBMModel):
         # bin index such that below, we allow to dissolve. These bins will not be accounted for during the time step
         # reason for this is in the coarsening law, the growth rate grows largely negative below the critical radius
         # so we don't want large growth rates to limit the time step if it only affects a small fraction of the particles
-        c = PSDState.cumulative_moment(state, 3)
+        c = state.cumulative_moment(3)
         frac = self.max_dissolution * c[-1]
         idx = np.amax([np.argmax(c > frac), 0])
 
@@ -211,13 +209,13 @@ class EulerianPBM (PBMModel):
         return self.adjust_size_classes(state)
 
     def change_bins(self, state: EulerianPSDState, cmin: float, cmax: float, bins: int):
-        vol_old = PSDState.moment(state, 3)
+        vol_old = state.moment(3)
         rho = state.psd / (state.edges[1:] - state.edges[:-1])
         r_old = state.sizes
         state.edges = np.linspace(cmin, cmax, bins)
         state.sizes = 0.5*(state.edges[1:] + state.edges[:-1])
         state.psd = np.interp(state.sizes, r_old, rho)*(state.edges[1:] - state.edges[:-1])
-        vol_new = PSDState.moment(state, 3)
+        vol_new = state.moment(3)
         if vol_new != 0:
             state.psd *= vol_old / vol_new
         else:
@@ -316,7 +314,7 @@ class LagrangianPBM (PBMModel):
         # bin index such that below, we allow to dissolve. These bins will not be accounted for during the time step
         # reason for this is in the coarsening law, the growth rate grows largely negative below the critical radius
         # so we don't want large growth rates to limit the time step if it only affects a small fraction of the particles
-        c = PSDState.cumulative_moment(state, 3)
+        c = state.cumulative_moment(3)
         frac = self.max_dissolution * c[-1]
         idx = np.amax([np.argmax(c > frac) - 1, 0])
 

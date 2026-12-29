@@ -1,3 +1,4 @@
+from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, asdict
 from collections.abc import Sequence
@@ -92,28 +93,44 @@ class ModelState:
                 setattr(state, key, (1-alpha)*getattr(a, key) + alpha*getattr(b, key))
         return state
 
-    def __call__(self, record) -> Self:
-        """this is such a stupid idea lol"""
-        @dataclass
-        class _StateRecord:
-            _state: ModelState
-            _record: any
-
-            def __getattribute__(self, name):
-                if name == '_state' or name == '_record':
-                    return super().__getattribute__(name)
-                if name in self._record.dataset:
-                    return self._record.dataset[name]
-                else:
-                    return self._state.__getattribute__(name)
-
-        state_record = _StateRecord(_state=self, _record=record)
+    def __call__(self, record: Recorder) -> Self:
+        """
+        Creates a StateRecord wrapper around the recorded states
+        TODO: I would like the return type to be something like StateRecord[Self]
+              and somehow pass the state attributes to StateRecord to be picked
+              up during type annotations, but not sure how to go about it. Having
+              the return type as Self is technically wrong, but gives the behavior
+              I want in the type annotations
+        """
+        state_record = StateRecord(_state=self, _record=record)
         return state_record
 
-class ModelProcess(ABC):
-    state_definition = ModelState
+@dataclass
+class StateRecord:
+    """
+    Wrapper around a ModelState and Recorder to provide
+    a ModelState-like object with the recorded history
 
-    def initialize_state(self, state: ModelState = None):
+    Attributes in the StateRecord will match the attributes of the supplied
+    ModelState but the same of each attribute will be (N,...) where N is number
+    of recorded states. Any attribute that is not recorded in the record will
+    fallback to the value of the supplied state
+    """
+    _state: ModelState
+    _record: Recorder
+
+    def __getattribute__(self, name):
+        if name == '_state' or name == '_record':
+            return super().__getattribute__(name)
+        if name in self._record.dataset:
+            return self._record.dataset[name]
+        else:
+            return self._state.__getattribute__(name)
+
+class ModelProcess[StateDefinition](ABC):
+    state_definition: type[StateDefinition]
+
+    def initialize_state(self, state: StateDefinition = None) -> StateDefinition:
         """
         Creates a new state if not already exists. Pre-existing states (ex. from a restart)
         will return since they should already be fully defined
@@ -125,35 +142,35 @@ class ModelProcess(ABC):
         return state
 
     @abstractmethod
-    def setup_initial_state_data(self, state: ModelState) -> ModelState:
+    def setup_initial_state_data(self, state: StateDefinition) -> StateDefinition:
         """
         Model specific state setup. An initial state should be able to be
         fully defined by the model
         """
         pass
 
-    def begin_iteration(self, state: ModelState):
+    def begin_iteration(self, state: StateDefinition):
         """Any pre-processing needed before an iteration begins, default is no-op"""
         pass
 
     @abstractmethod
-    def get_next_time(self, state: ModelState) -> float:
+    def get_next_time(self, state: StateDefinition) -> float:
         """Polls for next time of simulation"""
         pass
 
     @abstractmethod
-    def progress_state(self, state: ModelState, time: float):
+    def progress_state(self, state: StateDefinition, time: float):
         """Moves state to next time"""
         pass
 
-    def finalize_iteration(self, state: ModelState):
+    def finalize_iteration(self, state: StateDefinition):
         """Any post processing needed at the end of an iteration, default is no-op"""
         pass
 
-    def print_header(self, state: ModelState):
+    def print_header(self, state: StateDefinition):
         print('iter, sim_time, clock_time')
 
-    def print_state(self, state: ModelState, iteration: int, clock_time: float):
+    def print_state(self, state: StateDefinition, iteration: int, clock_time: float):
         print(f'{iteration}, {state.time:.5e}, {clock_time:.5e}')
 
 class Recorder:
@@ -217,7 +234,7 @@ class Recorder:
         idx = np.where(time >= self.times)[0][-1]
         return self.state_definition.interpolate(self[idx], self[idx+1], time)
 
-class DifferentialEquationProcess(ModelProcess):
+class DifferentialEquationProcess[StateDefinition](ModelProcess[StateDefinition]):
     """
     TODO: does this implementation only make sense for explicit schemes? I think so
     This holds a state within an iteration to store dx/dt and dt. However, dx/dt and dt should
@@ -229,7 +246,7 @@ class DifferentialEquationProcess(ModelProcess):
         self.iterator = iterator
 
     @abstractmethod
-    def compute_dxdt(self, state: ModelState) -> any:
+    def compute_dxdt(self, state: StateDefinition) -> any:
         """
         Follows ComputeDerivativeFunction protocol
         Returns dx/dt needed to update a state. Note that dx/dt does not have
@@ -242,19 +259,19 @@ class DifferentialEquationProcess(ModelProcess):
         pass
 
     @abstractmethod
-    def compute_max_dt(self, state: ModelState, dxdt: any) -> float:
+    def compute_max_dt(self, state: StateDefinition, dxdt: any) -> float:
         """Maximum time step given dx/dt"""
         pass
 
     @abstractmethod
-    def apply_dxdt(self, state: ModelState, dxdt: any, dt: float):
+    def apply_dxdt(self, state: StateDefinition, dxdt: any, dt: float):
         """
         Follows ApplyDerivativeFunction protocol
         Updates entire state from dx/dt
         """
         pass
 
-    def get_next_time(self, state: ModelState):
+    def get_next_time(self, state: StateDefinition):
         """
         Next time is determined by dt
         """
@@ -262,7 +279,7 @@ class DifferentialEquationProcess(ModelProcess):
         self.dt = self.compute_max_dt(state, self.dxdt)
         return state.time + self.dt
 
-    def progress_state(self, state: ModelState, time: float):
+    def progress_state(self, state: StateDefinition, time: float):
         """
         Progressing a state to the next time is done through an iterator
         """
@@ -281,28 +298,28 @@ class EventGenerator(ABC):
     def reset(self, state: ModelState):
         pass
 
-class DiscreteEventProcess(ModelProcess):
+class DiscreteEventProcess[StateDefinition](ModelProcess[StateDefinition]):
     def __init__(self, event_generators: list[EventGenerator], update_all_events: bool=False):
         self.event_generators = event_generators
         self.update_all_events = update_all_events
         self.next_event_id = None
         self.next_time = None
 
-    def query_next_time(self, state: ModelState):
+    def query_next_time(self, state: StateDefinition):
         times = [e.query(state) for e in self.event_generators]
         return np.amin(times), np.argmin(times)
 
-    def execute_event(self, state: ModelState, event_id: int):
+    def execute_event(self, state: StateDefinition, event_id: int):
         self.event_generators[event_id].execute(state)
 
-    def get_next_time(self, state: ModelState) -> float:
+    def get_next_time(self, state: StateDefinition) -> float:
         self.next_time, self.next_event_id = self.query_next_time(state)
         return self.next_time
 
-    def progress_state(self, state: ModelState, time: float):
+    def progress_state(self, state: StateDefinition, time: float):
         self.execute_event(state, self.next_event_id)
 
-    def finalize_iteration(self, state: ModelState):
+    def finalize_iteration(self, state: StateDefinition):
         if self.update_all_events:
             for e in self.event_generators:
                 e.reset(state)
